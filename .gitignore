@@ -1,0 +1,18 @@
+build/
+data/
+
+# editors / OS
+.vs/
+.vscode/
+.idea/
+*.user
+.DS_Store
+Thumbs.db
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# Dear ImGui window layout
+imgui.ini

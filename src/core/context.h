@@ -1,0 +1,62 @@
+#pragma once
+// volk must come before GLFW so glfw3.h declares glfwCreateWindowSurface.
+#include <volk.h>
+#include <GLFW/glfw3.h>
+#include <VkBootstrap.h>
+#include <vk_mem_alloc.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#define VK_CHECK(x)                                                              \
+  do {                                                                           \
+    VkResult r_ = (x);                                                           \
+    if (r_ != VK_SUCCESS) {                                                      \
+      std::fprintf(stderr, "%s:%d %s -> VkResult %d\n", __FILE__, __LINE__, #x, \
+                   static_cast<int>(r_));                                        \
+      std::abort();                                                              \
+    }                                                                            \
+  } while (0)
+
+// Device, queue, allocator and swapchain. One graphics+compute queue for everything.
+struct Context {
+  GLFWwindow* window = nullptr;
+  vkb::Instance instance;
+  VkSurfaceKHR surface = VK_NULL_HANDLE;
+  vkb::PhysicalDevice gpu;
+  vkb::Device device;
+  VkQueue queue = VK_NULL_HANDLE;
+  uint32_t queueFamily = 0;
+  VmaAllocator allocator = VK_NULL_HANDLE;
+
+  vkb::Swapchain swapchain;
+  std::vector<VkImage> swapImages;
+  std::vector<VkImageView> swapViews;
+  bool vsync = true;
+
+  uint32_t validationMessages = 0;  // counted by the debug messenger
+
+  void init(int width, int height, const char* title);
+  void createSwapchain();  // (re)creates, reusing the old swapchain handle
+  void destroy();
+};
+
+struct Image {
+  VkImage image = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+  VmaAllocation alloc = VK_NULL_HANDLE;
+  VkExtent2D extent{};
+  VkFormat format = VK_FORMAT_UNDEFINED;
+};
+
+Image createImage2D(const Context& ctx, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage);
+void destroyImage(const Context& ctx, Image& img);
+
+// One sync2 image barrier on the whole color subresource.
+void imageBarrier(VkCommandBuffer cmd, VkImage image, VkPipelineStageFlags2 srcStage,
+                  VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
+                  VkAccessFlags2 dstAccess, VkImageLayout oldLayout, VkImageLayout newLayout);
+
+VkShaderModule loadShader(VkDevice device, const std::string& path);
