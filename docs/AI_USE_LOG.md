@@ -32,3 +32,9 @@
   decimation before xatlas). Inspector on the RFL snapshot: n_images 100 (train only), same
   n_params (11,692,032) and network layout as stock instant-ngp; only diff is
   `rgb_network.composite_normal: false`.
+- Baseline (a), `run.py --test_transforms`, 200 test views, 800×800, black background:
+  INGP-RFL surface rendering PSNR 31.18 dB (min 26.72), SSIM 0.957; volume rendering
+  31.92 dB, SSIM 0.961. Path A target (≤ 2 dB gap vs surface rendering): ≥ 29.18 dB.
+  Renders copied to data/lego/ingp_rfl_test/. Checked view 10 side by side with the GT photo.
+  Lower than the paper's numbers because this is the 10k-step geometry preset (Laplacian on).
+  Speed baseline still to measure: the 1.5 img/s here includes PSNR and multi-spp, not ms/frame.
