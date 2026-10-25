@@ -11,3 +11,24 @@
   VK_LAYER_KHRONOS_validation is loaded. Timings on AMD 860M at ~1480x930: P5 shading
   (gradient stand-in) 0.066 ms, P6 tonemap+ui (blit + triangle + ImGui) 0.179 ms.
 - Human to verify: manual window resize/minimize by hand; build on Linux and teammates' GPUs.
+
+## 2026-10-25 — INGP-RFL setup + Prompt 2 step 1: snapshot inspector
+- Generated (Claude Code): tools/inspect_snapshot.py (detects gzip/zlib/zstd/raw from magic
+  bytes, prints the msgpack key tree), tools/requirements.txt. Set up INGP-RFL outside the repo
+  (E:\INGP-RFL): CUDA 12.8 toolkit next to 13.3 (no driver), Python 3.11 venv, VS 2022 generator,
+  `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` for CMake 4, sm_86.
+- Found by inspecting real files, not assumed: snapshot is gzip msgpack (not zstd), weights fp16
+  (`params_type: __half`, 11,692,032 params); hash grid 8 levels × 4 features, 2^19 table, base
+  res 16; same network config as INGP-RFL's configs/nerf/base.json. NeRF dataset transform
+  scale 0.33, offset 0.5; exported mesh is in NeRF world space (bbox edge −1.515 = −0.5/0.33).
+- Caught by the inspector: the first lego model (prebuilt instant-ngp GUI, folder drag-and-drop)
+  trained on all 400 images incl. test (`n_images: 400`, paths `./test/...`) — unusable for
+  PSNR; only used to develop the format tools.
+- Version pins needed (old submodules): pybind11 2.10.1 → Python ≤ 3.11; numpy < 2 and
+  opencv-python-headless < 4.11 in the INGP-RFL venv.
+- Trained lego with INGP-RFL (RTX 3070 Laptop, CUDA 12.8): run_geometry.sh "synthetic" preset
+  (RFL, Laplacian Volume, 10k steps), train split only. 219 s, loss 0.0047 → 0.00034, no
+  divergence. Mesh: marching cubes res 512, thresh 7.258 → 1.39 M verts / 2.72 M tris (needs
+  decimation before xatlas). Inspector on the RFL snapshot: n_images 100 (train only), same
+  n_params (11,692,032) and network layout as stock instant-ngp; only diff is
+  `rgb_network.composite_normal: false`.
