@@ -1,7 +1,8 @@
 # Radiance Surfaces in Vulkan
 
 Real-time Vulkan renderer for scenes trained with Radiance Surfaces (INGP-RFL). See `CLAUDE.md`
-for the project plan and `docs/PROMPTS.md` for the task list.
+for the project plan 
+
 
 ## Requirements
 - Vulkan SDK 1.3+ (tested with 1.4.357.0); `VULKAN_SDK` set, `glslc` included
