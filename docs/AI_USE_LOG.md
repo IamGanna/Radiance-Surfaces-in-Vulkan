@@ -36,3 +36,15 @@
   #1–#6; README task-list link now points to issue #7.
 - Verified by script: SH hemisphere-projection bias from the review (constant radiance 1.0 comes
   back as 1.25 / 0.88 / 0.58 at view cos 1.0 / 0.5 / 0.1).
+
+## 2026-10-31 — #1 (Pattharakorn): skeleton check on RTX 3070 (#10, #12)
+- Generated (Claude Code): nothing in the repo; ran the build/smoke test and drafted the #10/#12
+  issue comments.
+- Found: with Vulkan SDK 1.4.350 the build fails in vk-bootstrap v1.4.357 (`*LegacyNV` symbols
+  missing from the 1.4.350 headers). Installed SDK 1.4.357.0 next to it; README's "1.3+" is not
+  enough, reported in #12.
+- Verified: one-command build clean; `app --smoke` on RTX 3070 Laptop (NVIDIA 616.56, Windows 11)
+  0 validation messages, P5 0.027 ms, P6 0.042 ms; the skeleton picks the 3070 by itself (Intel
+  UHD is the other GPU).
+- Human checked (#10): drag-resize, maximize/restore, minimize/restore, shrink to title bar only:
+  ImGui counter and stderr stayed at 0 validation messages.

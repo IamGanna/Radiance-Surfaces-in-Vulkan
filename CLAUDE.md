@@ -46,6 +46,16 @@ VK_EXT_conservative_rasterization (fallback: extra dilation in P3).
 Python 3 (numpy, msgpack, zstandard, imageio, scikit-image, lpips) for tools/ and eval/.
 Target platforms: [Windows 11 + Linux].
 
+## Our GPUs
+Report every timing with the GPU and driver from this table. The build needs Vulkan SDK
+≥ 1.4.357 (vk-bootstrap v1.4.357 does not compile against 1.4.350 headers).
+
+| Who | GPU | Driver | OS | Vulkan SDK |
+|---|---|---|---|---|
+| Pattharakorn | NVIDIA GeForce RTX 3070 Laptop GPU (8 GB) | 616.56 | Windows 11 | 1.4.357.0 |
+| Kantinun | AMD Radeon 860M (iGPU) | TODO (#12) | TODO | TODO |
+| Thanakrit | TODO (#12) | | | |
+
 ## Repo layout
 src/core/       Vulkan context, swapchain, frame loop, timestamps, buffers/images helpers
 src/baker/      P1–P3
