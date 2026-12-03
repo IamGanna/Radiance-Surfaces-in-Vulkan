@@ -21,3 +21,14 @@ count is shown in the ImGui window. Release: `cmake --build build --config Relea
 
 `app --smoke` runs 400 frames while resizing the window and switching vsync off, then prints
 per-pass GPU ms and the validation message count (non-zero exit if any messages).
+
+Other modes (run from the repository root; they read `data/lego/mesh.ply` and
+`data/nerf_synthetic/lego/transforms_test.json`, which are not in the repo):
+- `app --mesh-info [mesh.ply]` parses the mesh without a GPU and prints counts and bounding box;
+  `python tools/check_mesh_load.py` prints the same numbers from NumPy.
+- `app --check-silhouette <dir>` renders test poses 0/10/100 at 800x800 and dumps the G-buffer;
+  `python tools/check_silhouette.py <dir>` reprojects the stored positions with the pose from
+  `transforms_test.json` and computes the IoU of the coverage with the photos' alpha.
+
+Controls: WASD move, Q/E down/up, Shift faster, hold the right mouse button to look; the ImGui
+window selects the debug view and snaps to a test pose.
