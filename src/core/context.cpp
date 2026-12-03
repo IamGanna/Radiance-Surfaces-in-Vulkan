@@ -1,5 +1,6 @@
 #include "core/context.h"
 
+#include <cstring>
 #include <fstream>
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
@@ -112,7 +113,8 @@ void Context::destroy() {
   glfwTerminate();
 }
 
-Image createImage2D(const Context& ctx, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage) {
+Image createImage2D(const Context& ctx, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage,
+                    VkImageAspectFlags aspect) {
   Image img;
   img.extent = extent;
   img.format = format;
@@ -133,7 +135,7 @@ Image createImage2D(const Context& ctx, VkExtent2D extent, VkFormat format, VkIm
   vci.image = img.image;
   vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
   vci.format = format;
-  vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vci.subresourceRange = {aspect, 0, 1, 0, 1};
   VK_CHECK(vkCreateImageView(ctx.device.device, &vci, nullptr, &img.view));
   return img;
 }
@@ -146,7 +148,8 @@ void destroyImage(const Context& ctx, Image& img) {
 
 void imageBarrier(VkCommandBuffer cmd, VkImage image, VkPipelineStageFlags2 srcStage,
                   VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
-                  VkAccessFlags2 dstAccess, VkImageLayout oldLayout, VkImageLayout newLayout) {
+                  VkAccessFlags2 dstAccess, VkImageLayout oldLayout, VkImageLayout newLayout,
+                  VkImageAspectFlags aspect) {
   VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
   b.srcStageMask = srcStage;
   b.srcAccessMask = srcAccess;
@@ -157,11 +160,88 @@ void imageBarrier(VkCommandBuffer cmd, VkImage image, VkPipelineStageFlags2 srcS
   b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = image;
-  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  b.subresourceRange = {aspect, 0, 1, 0, 1};
   VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
   dep.imageMemoryBarrierCount = 1;
   dep.pImageMemoryBarriers = &b;
   vkCmdPipelineBarrier2(cmd, &dep);
+}
+
+Buffer createDeviceBuffer(const Context& ctx, const void* data, VkDeviceSize size,
+                          VkBufferUsageFlags usage) {
+  const VkDevice dev = ctx.device.device;
+  Buffer dst;
+  dst.size = size;
+  VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bci.size = size;
+  bci.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  VmaAllocationCreateInfo aci{};
+  aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  VK_CHECK(vmaCreateBuffer(ctx.allocator, &bci, &aci, &dst.buffer, &dst.alloc, nullptr));
+
+  Buffer stage;
+  VkBufferCreateInfo sci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  sci.size = size;
+  sci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  VmaAllocationCreateInfo saci{};
+  saci.usage = VMA_MEMORY_USAGE_AUTO;
+  saci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+               VMA_ALLOCATION_CREATE_MAPPED_BIT;
+  VmaAllocationInfo info{};
+  VK_CHECK(vmaCreateBuffer(ctx.allocator, &sci, &saci, &stage.buffer, &stage.alloc, &info));
+  std::memcpy(info.pMappedData, data, static_cast<size_t>(size));
+  VK_CHECK(vmaFlushAllocation(ctx.allocator, stage.alloc, 0, VK_WHOLE_SIZE));
+
+  VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+  pci.queueFamilyIndex = ctx.queueFamily;
+  VkCommandPool pool;
+  VK_CHECK(vkCreateCommandPool(dev, &pci, nullptr, &pool));
+  VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  cai.commandPool = pool;
+  cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  cai.commandBufferCount = 1;
+  VkCommandBuffer cmd;
+  VK_CHECK(vkAllocateCommandBuffers(dev, &cai, &cmd));
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
+  VkBufferCopy region{0, 0, size};
+  vkCmdCopyBuffer(cmd, stage.buffer, dst.buffer, 1, &region);
+  VK_CHECK(vkEndCommandBuffer(cmd));
+  VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+  cbi.commandBuffer = cmd;
+  VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+  si.commandBufferInfoCount = 1;
+  si.pCommandBufferInfos = &cbi;
+  // vkQueueWaitIdle makes the copy visible to every later submission on this queue, so no
+  // barrier is needed on the destination buffer: later reads are ordered after this wait.
+  VK_CHECK(vkQueueSubmit2(ctx.queue, 1, &si, VK_NULL_HANDLE));
+  VK_CHECK(vkQueueWaitIdle(ctx.queue));
+
+  vkDestroyCommandPool(dev, pool, nullptr);
+  destroyBuffer(ctx, stage);
+  return dst;
+}
+
+void destroyBuffer(const Context& ctx, Buffer& buf) {
+  vmaDestroyBuffer(ctx.allocator, buf.buffer, buf.alloc);
+  buf = {};
+}
+
+Buffer createReadbackBuffer(const Context& ctx, VkDeviceSize size) {
+  Buffer b;
+  b.size = size;
+  VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bci.size = size;
+  bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  VmaAllocationCreateInfo aci{};
+  aci.usage = VMA_MEMORY_USAGE_AUTO;
+  aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+  VmaAllocationInfo info{};
+  VK_CHECK(vmaCreateBuffer(ctx.allocator, &bci, &aci, &b.buffer, &b.alloc, &info));
+  b.mapped = info.pMappedData;
+  return b;
 }
 
 VkShaderModule loadShader(VkDevice device, const std::string& path) {

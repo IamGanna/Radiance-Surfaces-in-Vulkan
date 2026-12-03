@@ -51,12 +51,31 @@ struct Image {
   VkFormat format = VK_FORMAT_UNDEFINED;
 };
 
-Image createImage2D(const Context& ctx, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage);
+Image createImage2D(const Context& ctx, VkExtent2D extent, VkFormat format, VkImageUsageFlags usage,
+                    VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT);
 void destroyImage(const Context& ctx, Image& img);
 
-// One sync2 image barrier on the whole color subresource.
+// One sync2 image barrier on the whole subresource (single mip, single layer) of `aspect`.
 void imageBarrier(VkCommandBuffer cmd, VkImage image, VkPipelineStageFlags2 srcStage,
                   VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
-                  VkAccessFlags2 dstAccess, VkImageLayout oldLayout, VkImageLayout newLayout);
+                  VkAccessFlags2 dstAccess, VkImageLayout oldLayout, VkImageLayout newLayout,
+                  VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT);
+
+struct Buffer {
+  VkBuffer buffer = VK_NULL_HANDLE;
+  VmaAllocation alloc = VK_NULL_HANDLE;
+  VkDeviceSize size = 0;
+  void* mapped = nullptr;  // only for host-visible buffers (createReadbackBuffer)
+};
+
+// Device-local buffer filled from host memory through a staging buffer. Blocks until the copy
+// has finished (one-time setup path, not for per-frame use).
+Buffer createDeviceBuffer(const Context& ctx, const void* data, VkDeviceSize size,
+                          VkBufferUsageFlags usage);
+void destroyBuffer(const Context& ctx, Buffer& buf);
+
+// Host-visible, persistently mapped, usable as a copy destination (GPU -> CPU readback). Call
+// vmaInvalidateAllocation before reading `mapped`, after the GPU work has finished.
+Buffer createReadbackBuffer(const Context& ctx, VkDeviceSize size);
 
 VkShaderModule loadShader(VkDevice device, const std::string& path);

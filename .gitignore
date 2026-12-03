@@ -1,5 +1,6 @@
 build/
 data/
+silhouette_out/  # output of app --check-silhouette
 
 # editors / OS
 .vs/
