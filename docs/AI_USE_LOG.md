@@ -48,3 +48,29 @@
   UHD is the other GPU).
 - Human checked (#10): drag-resize, maximize/restore, minimize/restore, shrink to title bar only:
   ImGui counter and stderr stayed at 0 validation messages.
+
+## 2026-12-03 — #33 P4 G-buffer + #36 camera (Pattharakorn)
+- Generated (Claude Code): src/core/mesh.{h,cpp} (INGP ASCII PLY loader, axis swap (z, x, y),
+  GPU upload), buffer helpers + depth-aspect barrier in src/core/context.*, src/renderer/
+  gbuffer, shading (P5 debug views, shaders/shade.comp), camera (quaternion free-fly, snap to
+  test pose), P6 stand-in rewritten (G-buffer and P5 output follow the window size and are
+  recreated on resize; --check-silhouette pins 800x800 and P6 scales it with the aspect kept;
+  triangle/gradient stand-ins removed), `app --mesh-info`, `app --check-silhouette`,
+  an ImGui fov slider, tools/check_mesh_load.py, tools/check_silhouette.py. Re-downloaded the NeRF Synthetic lego
+  scene (UCSD link, resumed with curl) and re-pointed INGP-RFL's data junction to it.
+- Decision, differs from the proposal and issue #33: the UV attachment is R16G16_UNORM, not
+  RG16F (reason in CLAUDE.md, P4 line).
+- Verified by script against NumPy / the photos, not by eye: mesh loader output identical to
+  tools/check_mesh_load.py (1,394,944 vertices, 2,724,070 triangles, same bbox and normal-length
+  range); G-buffer positions re-projected with the pose from transforms_test.json, max error
+  0.0027 px over 197k/210k/118k texels (poses 0/10/100); coverage vs photo alpha IoU
+  0.9911 / 0.9915 / 0.9863; `app --smoke` 0 validation messages (400 frames, resizes, vsync off,
+  pose and debug-view changes); P4 0.64-0.69 ms at 800x800 on the RTX 3070 Laptop, vsync off.
+- Found while checking: ImGui v1.92.0 reported a validation error (vkFlushMappedMemoryRanges size
+  not a multiple of nonCoherentAtomSize, font-atlas update); fixed upstream in v1.92.1, so the
+  tag was bumped instead of filtering the message. The first two build failures were Claude's
+  own (shell escaping of \n in a generated edit; a missing GL_EXT_samplerless_texture_functions).
+- Human checked (Pattharakorn): ran the app, tried it and the fov slider works.
+- NOT checked by anyone yet: normals against a reference (only looked at in the debug view);
+  free-fly feel, manual window minimize/maximize, AMD 860M and Linux. UV stays 0 until xatlas
+  UVs exist (Kantinun, #25).

@@ -22,7 +22,10 @@ Baker (run once per scene):
   coefficients → 7 × RGBA16F images (27 floats at degree 2)
 - P3 Seam dilation (compute) → SH textures saved to disk
 Renderer (every frame):
-- P4 G-buffer (graphics): depth D32F, UV RG16F, world pos RGBA32F, normal RGBA16F
+- P4 G-buffer (graphics): depth D32F, UV RG16_UNORM, world pos RGBA32F, normal RGBA16F
+  (UV is UNORM, not the proposal's RG16F: a half float's step near 1.0 is 2^-11, about 2 texels
+  of a 4096 atlas, which would make path A sample the wrong texel and corrupt the atlas-size
+  ablation; UNORM16 has a uniform 1/65535 step and atlas UVs are in [0,1].)
 - P5 Shading (compute): path A = evaluate SH in view direction; path B = run network live
 - P6 Tonemap + ImGui (graphics) → swapchain
 
@@ -40,7 +43,8 @@ Renderer (every frame):
 
 ## Stack
 C++20, CMake ≥ 3.24, Vulkan SDK 1.3+, vk-bootstrap, VMA, volk, GLFW, glm, Dear ImGui
-(Vulkan backend with dynamic rendering), xatlas, stb_image_write. Vulkan 1.3 features used:
+(Vulkan backend with dynamic rendering, v1.92.1: v1.92.0 fails validation on font-atlas
+updates), nlohmann/json, xatlas, stb_image_write. Vulkan 1.3 features used:
 dynamicRendering, synchronization2. Optional: shaderFloat16 (fallback fp32),
 VK_EXT_conservative_rasterization (fallback: extra dilation in P3).
 Python 3 (numpy, msgpack, zstandard, imageio, scikit-image, lpips) for tools/ and eval/.

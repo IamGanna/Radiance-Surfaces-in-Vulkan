@@ -1,17 +1,30 @@
-// Vulkan 1.3 skeleton: compute pass (gradient) -> blit to swapchain -> graphics pass
-// (triangle) -> ImGui, with per-pass GPU timestamps.
+// Vulkan 1.3 renderer, work in progress: P4 G-buffer -> P5 shading (debug views for now) ->
+// P6 present + ImGui, with per-pass GPU timestamps.
 #include "core/context.h"
+#include "core/mesh.h"
 #include "core/timestamps.h"
+#include "renderer/camera.h"
+#include "renderer/gbuffer.h"
+#include "renderer/shading.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 
 constexpr uint32_t FRAMES_IN_FLIGHT = 2;
-constexpr VkFormat GRADIENT_FORMAT = VK_FORMAT_R8G8B8A8_UNORM;
+// The render extent follows the window (the G-buffer and P5 output are recreated on resize).
+// --check-silhouette pins it to 800x800 to match the dataset photos pixel for pixel; P6 then
+// scales it into the window with the aspect ratio kept.
+constexpr VkExtent2D DATASET_EXTENT{800, 800};
+constexpr const char* MESH_PATH = "data/lego/mesh.ply";
+constexpr const char* POSES_PATH = "data/nerf_synthetic/lego/transforms_test.json";
 
 struct Frame {
   VkCommandPool pool = VK_NULL_HANDLE;
@@ -28,17 +41,25 @@ struct App {
   // re-acquired, so there is one per swapchain image rather than per frame in flight.
   std::vector<VkSemaphore> renderDone;
 
-  Image gradient;
-  VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
-  VkDescriptorPool descPool = VK_NULL_HANDLE;
-  VkDescriptorSet gradientSet = VK_NULL_HANDLE;
-  VkPipelineLayout computeLayout = VK_NULL_HANDLE;
-  VkPipeline computePipe = VK_NULL_HANDLE;
-  VkPipelineLayout triLayout = VK_NULL_HANDLE;
-  VkPipeline triPipe = VK_NULL_HANDLE;
+  MeshGpu mesh;
+  GBuffer gbuf;
+  Shading shade;
+  Camera camera;
+  TestPoses poses;
+  int poseIdx = 0;
+  int debugView = DEBUG_NORMAL;
+
+  // Readback of the G-buffer position image, used by --check-silhouette.
+  Buffer readback;    // G-buffer position, RGBA32F
+  Buffer readbackP5;  // P5 output, RGBA8
+  bool captureNext = false;
 
   bool resized = false;
+  bool followWindow = true;  // render extent = swapchain extent
   uint64_t frameIndex = 0;
+  double lastTime = 0.0;
+  double lastCursorX = 0.0, lastCursorY = 0.0;
+  bool dragging = false;
 
   VkDevice dev() const { return ctx.device.device; }
 
@@ -71,124 +92,54 @@ struct App {
     timer.init(dev(), ctx.gpu.properties.limits.timestampPeriod, qf.timestampValidBits,
                FRAMES_IN_FLIGHT);
 
-    createPipelines();
+    loadScene();
+    gbuf.init(ctx, ctx.swapchain.extent);
+    shade.init(ctx, gbuf);
     createSizeDependent();
     initImGui();
+    snapToPose(0);
+    lastTime = glfwGetTime();
   }
 
-  void createPipelines() {
-    VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
-                                   VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    lci.bindingCount = 1;
-    lci.pBindings = &b;
-    VK_CHECK(vkCreateDescriptorSetLayout(dev(), &lci, nullptr, &setLayout));
-
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
-    VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpci.maxSets = 1;
-    dpci.poolSizeCount = 1;
-    dpci.pPoolSizes = &ps;
-    VK_CHECK(vkCreateDescriptorPool(dev(), &dpci, nullptr, &descPool));
-    VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    dsai.descriptorPool = descPool;
-    dsai.descriptorSetCount = 1;
-    dsai.pSetLayouts = &setLayout;
-    VK_CHECK(vkAllocateDescriptorSets(dev(), &dsai, &gradientSet));
-
-    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(float)};
-    VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    plci.setLayoutCount = 1;
-    plci.pSetLayouts = &setLayout;
-    plci.pushConstantRangeCount = 1;
-    plci.pPushConstantRanges = &pcr;
-    VK_CHECK(vkCreatePipelineLayout(dev(), &plci, nullptr, &computeLayout));
-
-    VkShaderModule comp = loadShader(dev(), SHADER_DIR "gradient.comp.spv");
-    VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-    cpci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    cpci.stage.module = comp;
-    cpci.stage.pName = "main";
-    cpci.layout = computeLayout;
-    VK_CHECK(vkCreateComputePipelines(dev(), VK_NULL_HANDLE, 1, &cpci, nullptr, &computePipe));
-    vkDestroyShaderModule(dev(), comp, nullptr);
-
-    VkPipelineLayoutCreateInfo tlci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    VK_CHECK(vkCreatePipelineLayout(dev(), &tlci, nullptr, &triLayout));
-
-    VkShaderModule vert = loadShader(dev(), SHADER_DIR "triangle.vert.spv");
-    VkShaderModule frag = loadShader(dev(), SHADER_DIR "triangle.frag.spv");
-    VkPipelineShaderStageCreateInfo stages[2]{};
-    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vert;
-    stages[0].pName = "main";
-    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = frag;
-    stages[1].pName = "main";
-
-    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-    vp.viewportCount = 1;
-    vp.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode = VK_CULL_MODE_NONE;
-    rs.lineWidth = 1.0f;
-    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState cba{};
-    cba.colorWriteMask = 0xF;
-    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    cb.attachmentCount = 1;
-    cb.pAttachments = &cba;
-    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    ds.dynamicStateCount = 2;
-    ds.pDynamicStates = dyn;
-    VkFormat colorFormat = ctx.swapchain.image_format;
-    VkPipelineRenderingCreateInfo rci{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    rci.colorAttachmentCount = 1;
-    rci.pColorAttachmentFormats = &colorFormat;
-
-    VkGraphicsPipelineCreateInfo gpci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    gpci.pNext = &rci;  // dynamic rendering: no VkRenderPass
-    gpci.stageCount = 2;
-    gpci.pStages = stages;
-    gpci.pVertexInputState = &vi;
-    gpci.pInputAssemblyState = &ia;
-    gpci.pViewportState = &vp;
-    gpci.pRasterizationState = &rs;
-    gpci.pMultisampleState = &ms;
-    gpci.pColorBlendState = &cb;
-    gpci.pDynamicState = &ds;
-    gpci.layout = triLayout;
-    VK_CHECK(vkCreateGraphicsPipelines(dev(), VK_NULL_HANDLE, 1, &gpci, nullptr, &triPipe));
-    vkDestroyShaderModule(dev(), vert, nullptr);
-    vkDestroyShaderModule(dev(), frag, nullptr);
+  void loadScene() {
+    MeshCpu cpu;
+    std::string err;
+    if (!loadPly(MESH_PATH, cpu, err)) {
+      std::fprintf(stderr, "cannot load %s: %s (run from the repository root)\n", MESH_PATH,
+                   err.c_str());
+      std::abort();
+    }
+    std::printf("mesh: %zu vertices, %zu triangles, parsed in %.0f ms\n", cpu.vertices.size(),
+                cpu.indices.size() / 3, cpu.stats.parseMs);
+    mesh = uploadMesh(ctx, cpu);
+    if (!loadTestPoses(POSES_PATH, poses, err)) {
+      std::fprintf(stderr, "cannot load %s: %s\n", POSES_PATH, err.c_str());
+      std::abort();
+    }
+    std::printf("test poses: %zu, camera_angle_x %.6f\n", poses.cameraToWorld.size(), poses.fovX);
   }
 
-  // Everything sized by the swapchain: the gradient image, its descriptor, per-image semaphores.
+  void snapToPose(int i) {
+    poseIdx = std::clamp(i, 0, static_cast<int>(poses.cameraToWorld.size()) - 1);
+    camera.fovX = poses.fovX;
+    camera.setFromCameraToWorld(poses.cameraToWorld[static_cast<size_t>(poseIdx)]);
+  }
+
+  // Only the per-swapchain-image semaphores depend on the swapchain now: the G-buffer and the
+  // P5 output have the fixed render extent.
   void createSizeDependent() {
-    gradient = createImage2D(ctx, ctx.swapchain.extent, GRADIENT_FORMAT,
-                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-    VkDescriptorImageInfo ii{VK_NULL_HANDLE, gradient.view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstSet = gradientSet;
-    w.descriptorCount = 1;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    w.pImageInfo = &ii;
-    vkUpdateDescriptorSets(dev(), 1, &w, 0, nullptr);
-
     // Only grow: destroying a semaphore a past present may still reference is invalid.
     while (renderDone.size() < ctx.swapImages.size()) {
       VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
       VK_CHECK(vkCreateSemaphore(dev(), &sci, nullptr, &renderDone.emplace_back()));
     }
+  }
+
+  // Recreates the G-buffer and the P5 output. The device must be idle (callers wait first).
+  void setRenderExtent(VkExtent2D extent) {
+    if (extent.width == gbuf.extent.width && extent.height == gbuf.extent.height) return;
+    gbuf.resize(ctx, extent);
+    shade.resize(ctx, gbuf);
   }
 
   void recreateSwapchain() {
@@ -205,8 +156,8 @@ struct App {
       std::fprintf(stderr, "swapchain format changed; pipelines would need rebuilding\n");
       std::abort();
     }
-    destroyImage(ctx, gradient);
     createSizeDependent();
+    if (followWindow) setRenderExtent(ctx.swapchain.extent);
     ImGui_ImplVulkan_SetMinImageCount(ctx.swapchain.image_count);
     resized = false;
   }
@@ -231,21 +182,68 @@ struct App {
     ImGui_ImplVulkan_Init(&ii);
   }
 
+  // Free-fly: WASD move, Q/E down/up, Shift faster, hold the right mouse button to look.
+  void updateCamera() {
+    const double now = glfwGetTime();
+    const float dt = static_cast<float>(std::min(now - lastTime, 0.1));
+    lastTime = now;
+    const ImGuiIO& io = ImGui::GetIO();
+
+    double cx = 0.0, cy = 0.0;
+    glfwGetCursorPos(ctx.window, &cx, &cy);
+    const bool looking = !io.WantCaptureMouse &&
+                         glfwGetMouseButton(ctx.window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+    if (looking && dragging) {
+      constexpr float sensitivity = 0.003f;  // radians per pixel
+      camera.look(-static_cast<float>(cx - lastCursorX) * sensitivity,
+                  -static_cast<float>(cy - lastCursorY) * sensitivity);
+    }
+    dragging = looking;
+    lastCursorX = cx;
+    lastCursorY = cy;
+
+    if (io.WantCaptureKeyboard) return;
+    auto down = [&](int key) { return glfwGetKey(ctx.window, key) == GLFW_PRESS; };
+    glm::vec3 d(0.f);
+    d.x += (down(GLFW_KEY_D) ? 1.f : 0.f) - (down(GLFW_KEY_A) ? 1.f : 0.f);
+    d.y += (down(GLFW_KEY_E) ? 1.f : 0.f) - (down(GLFW_KEY_Q) ? 1.f : 0.f);
+    d.z += (down(GLFW_KEY_S) ? 1.f : 0.f) - (down(GLFW_KEY_W) ? 1.f : 0.f);
+    if (glm::dot(d, d) > 0.f) {
+      const float speed = 1.5f * (down(GLFW_KEY_LEFT_SHIFT) ? 4.f : 1.f);  // scene is ~3 units wide
+      camera.move(glm::normalize(d) * speed * dt);
+    }
+  }
+
   void drawUi() {
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
     ImGui::Begin("Timings");
     ImGui::Text("%s", ctx.gpu.properties.deviceName);
-    ImGui::Text("%ux%u", ctx.swapchain.extent.width, ctx.swapchain.extent.height);
+    ImGui::Text("render %ux%u, window %ux%u", gbuf.extent.width, gbuf.extent.height,
+                ctx.swapchain.extent.width, ctx.swapchain.extent.height);
     for (const auto& [name, ms] : timer.results()) ImGui::Text("%-14s %7.3f ms", name.c_str(), ms);
     if (ImGui::Checkbox("vsync", &ctx.vsync)) resized = true;  // forces swapchain rebuild
     ImGui::Text("validation messages: %u", ctx.validationMessages);
+    ImGui::Separator();
+    ImGui::Combo("debug view", &debugView, "coverage\0normal\0position\0uv\0");
+    ImGui::SliderInt("test pose", &poseIdx, 0, static_cast<int>(poses.cameraToWorld.size()) - 1);
+    ImGui::SameLine();
+    if (ImGui::Button("snap")) snapToPose(poseIdx);
+    // Horizontal field of view (the dataset's camera_angle_x is horizontal). "snap" and
+    // "dataset" restore the photos' value, which is what the silhouette check relies on.
+    float fovDeg = glm::degrees(camera.fovX);
+    if (ImGui::SliderFloat("fov x (deg)", &fovDeg, 20.f, 120.f, "%.1f"))
+      camera.fovX = glm::radians(fovDeg);
+    ImGui::SameLine();
+    if (ImGui::Button("dataset")) camera.fovX = poses.fovX;
+    ImGui::Text("camera %.2f %.2f %.2f", camera.pos.x, camera.pos.y, camera.pos.z);
+    ImGui::TextDisabled("WASD/QE move, Shift fast, right mouse look");
     ImGui::End();
     ImGui::Render();
   }
 
-  void record(VkCommandBuffer cmd, uint32_t imageIndex, float time) {
+  void record(VkCommandBuffer cmd, uint32_t imageIndex) {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
@@ -253,41 +251,61 @@ struct App {
 
     const VkImage swapImage = ctx.swapImages[imageIndex];
     const VkExtent2D ext = ctx.swapchain.extent;
+    const VkExtent2D rext = gbuf.extent;
 
-    // --- P5 stand-in (compute): gradient into a storage image
-    timer.begin(cmd, "P5 shading");
-    // WAR vs. the previous frame's blit read of the same image (same queue, so the barrier's
-    // first scope covers earlier submissions). UNDEFINED: old contents are overwritten anyway.
-    imageBarrier(cmd, gradient.image, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_NONE,
-                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, computePipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, computeLayout, 0, 1,
-                            &gradientSet, 0, nullptr);
-    vkCmdPushConstants(cmd, computeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(float), &time);
-    vkCmdDispatch(cmd, (ext.width + 7) / 8, (ext.height + 7) / 8, 1);
+    // --- P4 (graphics): mesh -> depth, uv, position, normal
+    timer.begin(cmd, "P4 gbuffer");
+    const float aspect = static_cast<float>(rext.width) / static_cast<float>(rext.height);
+    gbuf.record(cmd, mesh, camera.proj(aspect) * camera.view());
     timer.end(cmd);
 
-    // --- P6 stand-in (graphics): copy gradient to the swapchain, triangle over it, then ImGui
+    // --- P5 (compute): debug view of the G-buffer into the output image
+    timer.begin(cmd, "P5 shading");
+    shade.record(cmd, static_cast<uint32_t>(debugView));
+    timer.end(cmd);
+
+    const bool capture = captureNext;  // --check-silhouette only
+    if (capture) recordReadback(cmd);
+
+    // --- P6 (graphics): scale the P5 output into the window, then ImGui
     timer.begin(cmd, "P6 tonemap+ui");
-    // RAW: compute writes -> blit reads.
-    imageBarrier(cmd, gradient.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT,
+    // RAW: compute writes -> blit reads (and the capture copy reads, when capturing).
+    imageBarrier(cmd, shade.output.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                 VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                  VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    // srcStage BLIT matches the acquire semaphore's wait stage, chaining the transition after
-    // the presentation engine has released the image.
-    imageBarrier(cmd, swapImage, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_NONE,
-                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+    if (capture) recordOutputReadback(cmd);
+    // srcStage ALL_TRANSFER matches the acquire semaphore's wait stage (clear and blit are both
+    // transfer-class), chaining the transition after the presentation engine released the image.
+    imageBarrier(cmd, swapImage, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_NONE,
+                 VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    // Black bars around the aspect-preserving blit: clear the whole image first.
+    const VkClearColorValue black{{0.f, 0.f, 0.f, 1.f}};
+    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cmd, swapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+    // WAW: clear -> blit write, same layout.
+    imageBarrier(cmd, swapImage, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                 VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT,
+                 VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+    const float scale = std::min(static_cast<float>(ext.width) / static_cast<float>(rext.width),
+                                 static_cast<float>(ext.height) / static_cast<float>(rext.height));
+    const int32_t dw = static_cast<int32_t>(std::lround(static_cast<float>(rext.width) * scale));
+    const int32_t dh = static_cast<int32_t>(std::lround(static_cast<float>(rext.height) * scale));
+    const int32_t x0 = (static_cast<int32_t>(ext.width) - dw) / 2;
+    const int32_t y0 = (static_cast<int32_t>(ext.height) - dh) / 2;
     VkImageBlit region{};
     region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.srcOffsets[1] = {static_cast<int32_t>(ext.width), static_cast<int32_t>(ext.height), 1};
+    region.srcOffsets[1] = {static_cast<int32_t>(rext.width), static_cast<int32_t>(rext.height), 1};
     region.dstSubresource = region.srcSubresource;
-    region.dstOffsets[1] = region.srcOffsets[1];
-    vkCmdBlitImage(cmd, gradient.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swapImage,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
-    // RAW/WAW: blit writes -> color attachment load + write.
+    region.dstOffsets[0] = {x0, y0, 0};
+    region.dstOffsets[1] = {x0 + dw, y0 + dh, 1};
+    vkCmdBlitImage(cmd, shade.output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swapImage,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
+    // RAW/WAW: blit writes -> color attachment load + write (ImGui draws on top).
     imageBarrier(cmd, swapImage, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                  VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -296,7 +314,7 @@ struct App {
     VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     color.imageView = ctx.swapViews[imageIndex];
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;  // keep the gradient
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;  // keep the blit
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = {{0, 0}, ext};
@@ -304,12 +322,6 @@ struct App {
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &color;
     vkCmdBeginRendering(cmd, &ri);
-    VkViewport viewport{0, 0, static_cast<float>(ext.width), static_cast<float>(ext.height), 0, 1};
-    VkRect2D scissor{{0, 0}, ext};
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, triPipe);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
     vkCmdEndRendering(cmd);
     timer.end(cmd);
@@ -321,6 +333,48 @@ struct App {
                  VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                  VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     VK_CHECK(vkEndCommandBuffer(cmd));
+    captureNext = false;  // the capture was recorded into this command buffer
+  }
+
+  // Copy the G-buffer position image to the host-visible buffer. It sits in
+  // SHADER_READ_ONLY_OPTIMAL after P4; P5 has read it by now, so this is WAR (no access needed
+  // on the source side). The next frame's P4 re-initialises it from UNDEFINED.
+  void recordReadback(VkCommandBuffer cmd) {
+    imageBarrier(cmd, gbuf.position.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                 VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {gbuf.extent.width, gbuf.extent.height, 1};
+    vkCmdCopyImageToBuffer(cmd, gbuf.position.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           readback.buffer, 1, &copy);
+    hostReadBarrier(cmd, readback.buffer);
+  }
+
+  // Copy the P5 output (already in TRANSFER_SRC_OPTIMAL for the blit) to the second buffer.
+  void recordOutputReadback(VkCommandBuffer cmd) {
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {shade.extent.width, shade.extent.height, 1};
+    vkCmdCopyImageToBuffer(cmd, shade.output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           readbackP5.buffer, 1, &copy);
+    hostReadBarrier(cmd, readbackP5.buffer);
+  }
+
+  // Make a finished copy visible to the host read that follows the fence wait.
+  static void hostReadBarrier(VkCommandBuffer cmd, VkBuffer buffer) {
+    VkBufferMemoryBarrier2 bb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    bb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    bb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    bb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    bb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    bb.srcQueueFamilyIndex = bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bb.buffer = buffer;
+    bb.size = VK_WHOLE_SIZE;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.bufferMemoryBarrierCount = 1;
+    dep.pBufferMemoryBarriers = &bb;
+    vkCmdPipelineBarrier2(cmd, &dep);
   }
 
   void drawFrame() {
@@ -339,11 +393,11 @@ struct App {
 
     drawUi();
     VK_CHECK(vkResetCommandBuffer(f.cmd, 0));
-    record(f.cmd, imageIndex, static_cast<float>(glfwGetTime()));
+    record(f.cmd, imageIndex);
 
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     wait.semaphore = f.acquired;
-    wait.stageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;  // first swapchain access is the blit
+    wait.stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;  // first swapchain access is the clear
     VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     signal.semaphore = renderDone[imageIndex];
     signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -373,19 +427,76 @@ struct App {
     }
   }
 
+  // RGBA8 -> binary PPM (alpha dropped), for looking at the P5 output.
+  void writePpm(const std::string& path, const uint8_t* rgba) const {
+    std::ofstream out(path, std::ios::binary);
+    out << "P6\n" << shade.extent.width << ' ' << shade.extent.height << "\n255\n";
+    std::vector<char> rgb(static_cast<size_t>(shade.extent.width) * shade.extent.height * 3);
+    for (size_t i = 0; i < rgb.size() / 3; ++i)
+      for (size_t c = 0; c < 3; ++c) rgb[i * 3 + c] = static_cast<char>(rgba[i * 4 + c]);
+    out.write(rgb.data(), static_cast<std::streamsize>(rgb.size()));
+  }
+
+  // --check-silhouette: render test poses, write the G-buffer coverage (position.w) as PGM files
+  // and the raw position image. tools/check_silhouette.py compares them with the dataset photos.
+  void checkSilhouette(const std::string& outDir) {
+    std::filesystem::create_directories(outDir);
+    followWindow = false;  // the photos are 800x800: render at exactly that, whatever the window is
+    vkDeviceWaitIdle(dev());
+    setRenderExtent(DATASET_EXTENT);
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(gbuf.extent.width) * gbuf.extent.height * 16;
+    readback = createReadbackBuffer(ctx, bytes);
+    readbackP5 = createReadbackBuffer(
+        ctx, static_cast<VkDeviceSize>(shade.extent.width) * shade.extent.height * 4);
+    for (int pose : {0, 10, 100}) {
+      snapToPose(pose);
+      // Every debug view of this pose, to see what P5 really produces.
+      for (uint32_t view = 0; view < 4; ++view) {
+        debugView = static_cast<int>(view);
+        captureNext = true;
+        while (captureNext) drawFrame();  // retries if the swapchain was out of date
+        vkDeviceWaitIdle(dev());
+        VK_CHECK(vmaInvalidateAllocation(ctx.allocator, readbackP5.alloc, 0, VK_WHOLE_SIZE));
+        writePpm(outDir + "/p5_" + std::to_string(pose) + "_" + std::to_string(view) + ".ppm",
+                 static_cast<const uint8_t*>(readbackP5.mapped));
+      }
+      VK_CHECK(vmaInvalidateAllocation(ctx.allocator, readback.alloc, 0, VK_WHOLE_SIZE));
+      const float* px = static_cast<const float*>(readback.mapped);
+      const size_t n = static_cast<size_t>(gbuf.extent.width) * gbuf.extent.height;
+      std::vector<uint8_t> mask(n);
+      size_t covered = 0;
+      for (size_t i = 0; i < n; ++i) {
+        mask[i] = px[i * 4 + 3] > 0.5f ? 255 : 0;
+        covered += mask[i] ? 1 : 0;
+      }
+      const std::string path = outDir + "/sil_" + std::to_string(pose) + ".pgm";
+      std::ofstream out(path, std::ios::binary);
+      if (!out) {
+        std::fprintf(stderr, "cannot write %s\n", path.c_str());
+        std::abort();
+      }
+      out << "P5\n" << gbuf.extent.width << ' ' << gbuf.extent.height << "\n255\n";
+      out.write(reinterpret_cast<const char*>(mask.data()), static_cast<std::streamsize>(n));
+      out.close();
+      // Raw RGBA32F position image (row-major, top row first) for the reprojection check.
+      std::ofstream raw(outDir + "/pos_" + std::to_string(pose) + ".f32", std::ios::binary);
+      raw.write(reinterpret_cast<const char*>(px), static_cast<std::streamsize>(bytes));
+      std::printf("pose %d: coverage %.2f%% -> %s\n", pose,
+                  100.0 * static_cast<double>(covered) / static_cast<double>(n), path.c_str());
+    }
+  }
+
   void destroy() {
     vkDeviceWaitIdle(dev());
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
     timer.destroy();
-    destroyImage(ctx, gradient);
-    vkDestroyPipeline(dev(), triPipe, nullptr);
-    vkDestroyPipelineLayout(dev(), triLayout, nullptr);
-    vkDestroyPipeline(dev(), computePipe, nullptr);
-    vkDestroyPipelineLayout(dev(), computeLayout, nullptr);
-    vkDestroyDescriptorPool(dev(), descPool, nullptr);
-    vkDestroyDescriptorSetLayout(dev(), setLayout, nullptr);
+    if (readback.buffer) destroyBuffer(ctx, readback);
+    if (readbackP5.buffer) destroyBuffer(ctx, readbackP5);
+    shade.destroy(ctx);
+    gbuf.destroy(ctx);
+    destroyMesh(ctx, mesh);
     for (VkSemaphore s : renderDone) vkDestroySemaphore(dev(), s, nullptr);
     for (auto& f : frames) {
       vkDestroySemaphore(dev(), f.acquired, nullptr);
@@ -396,13 +507,45 @@ struct App {
   }
 };
 
+// --mesh-info [mesh.ply]: parse only (no window, no GPU) and print numbers that
+// tools/check_mesh_load.py reproduces independently with NumPy.
+static int meshInfo(const char* path) {
+  MeshCpu mesh;
+  std::string err;
+  if (!loadPly(path, mesh, err)) {
+    std::fprintf(stderr, "loadPly: %s\n", err.c_str());
+    return 1;
+  }
+  const MeshStats& s = mesh.stats;
+  std::printf("vertices %zu\n", mesh.vertices.size());
+  std::printf("triangles %zu\n", mesh.indices.size() / 3);
+  std::printf("bbox_min %.5f %.5f %.5f\n", s.bboxMin.x, s.bboxMin.y, s.bboxMin.z);
+  std::printf("bbox_max %.5f %.5f %.5f\n", s.bboxMax.x, s.bboxMax.y, s.bboxMax.z);
+  std::printf("normal_len %.4f %.4f zero %u\n", s.normalLenMin, s.normalLenMax, s.zeroNormals);
+  std::printf("parse_ms %.0f\n", s.parseMs);
+  return 0;
+}
+
 int main(int argc, char** argv) {
-  // --smoke: run 400 frames, resizing the window and toggling vsync along the way, then
-  // print timings and the validation message count. Used to check a build end to end.
-  const bool smoke = argc > 1 && std::strcmp(argv[1], "--smoke") == 0;
+  const std::string mode = argc > 1 ? argv[1] : "";
+  if (mode == "--mesh-info") return meshInfo(argc > 2 ? argv[2] : MESH_PATH);
+
+  // --smoke: run 400 frames, resizing the window, toggling vsync and snapping to test poses
+  // along the way, then print timings and the validation message count. Used to check a build
+  // end to end.
+  const bool smoke = mode == "--smoke";
+  const bool silhouette = mode == "--check-silhouette";
 
   App app;
   app.init();
+  if (silhouette) {
+    app.checkSilhouette(argc > 2 ? argv[2] : "silhouette_out");
+    const uint32_t messages = app.ctx.validationMessages;
+    std::printf("validation messages: %u\n", messages);
+    app.destroy();
+    return messages > 0 ? 1 : 0;
+  }
+
   while (!glfwWindowShouldClose(app.ctx.window)) {
     glfwPollEvents();
     if (smoke) {
@@ -411,11 +554,16 @@ int main(int argc, char** argv) {
       if (i > 0 && i % 50 == 0) {
         const int k = static_cast<int>(i / 50);
         glfwSetWindowSize(app.ctx.window, 800 + 97 * k, 500 + 61 * k);
+        app.snapToPose(k * 37);
+        app.camera.fovX = glm::radians(40.f + 10.f * static_cast<float>(k));  // exercise the fov slider's range
+        app.debugView = k % 4;
       }
       if (i == 200) {
         app.ctx.vsync = false;
         app.resized = true;
       }
+    } else {
+      app.updateCamera();
     }
     app.drawFrame();
   }
