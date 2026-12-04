@@ -46,6 +46,17 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
 - `python tools/check_results.py <capture_dir> <timings.json>` checks both outputs (PNG count,
   size and silhouette against the photo with the same index; JSON fields and statistics).
 
+- `py -3.11 tools/bench_ingp_rfl.py [--out ingp_timings.json]` times INGP-RFL's own renderer
+  (volume = ray marching, surface = RFL's surface mode) on the same test poses; the baseline of the
+  "10x faster" target. It needs the Python that built `pyngp` (3.11), not the project venv, the
+  INGP-RFL folder (`--ingp-root`, default `E:\INGP-RFL`) and its trained `model.ingp`. First it
+  renders poses 0-2 with the evaluation's settings and requires >= 40 dB against the images
+  INGP-RFL's own `--test_transforms` run saved; then it waits for the GPU to cool and times a fixed
+  pose 0 (`passes`, comparable to `app --benchmark`) and one render per test pose (`all_poses`).
+  The JSON has the same layout as `timings.json` plus `gpu_state` (clock, temperature and throttle
+  reasons around each block). Its times are wall-clock times of `Testbed.render()` and contain the
+  device -> host copy of the image (`d2h_copy_ms`, measured separately, not subtracted).
+
 ### Results file schema (version 1)
 `timings.json` (`capture_info.json` carries the same `schema`, `scene`, `path`, `gpu` keys):
 ```json
