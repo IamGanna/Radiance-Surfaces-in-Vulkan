@@ -92,6 +92,9 @@
   with debug view, exposure, tonemap, render size, fov, resize and vsync all varied.
 - Looked at (not a measurement): the normal view and the ramp as written by the capture; the uv
   view is black because the mesh has no UVs yet.
+- Human checked (Pattharakorn): ran the app and went through the ImGui controls (debug views,
+  exposure, tonemap, render size, fov, pose); shrinking and minimizing the window kept the
+  validation counter at 0.
 - NOT checked: Release timings (P4 1.0 ms / P5 0.014 ms / P6 0.017 ms in the Debug smoke run are
-  not for the report), the ImGui controls by hand, AMD 860M and Linux. Whether INGP-RFL trains in
+  not for the report), AMD 860M and Linux. Whether INGP-RFL trains in
   linear colour and writes sRGB PNGs is still an assumption (needs reference.py from Thanakrit).
