@@ -98,3 +98,24 @@
 - NOT checked: Release timings (P4 1.0 ms / P5 0.014 ms / P6 0.017 ms in the Debug smoke run are
   not for the report), AMD 860M and Linux. Whether INGP-RFL trains in
   linear colour and writes sRGB PNGs is still an assumption (needs reference.py from Thanakrit).
+
+## 2026-12-04 — #38 --capture-test-views, #40 timings to JSON, #45 GPU + driver (Pattharakorn)
+- Generated (Claude Code): `app --capture-test-views` (r_<i>.png per test pose through the real P6
+  pass, stb_image_write pinned to a commit via FetchContent) with `capture_info.json`, `app
+  --benchmark` (warm-up, per-frame GPU timestamps, mean / median / min / max / p95 per pass as
+  JSON, vsync off), src/core/results.{h,cpp} (GPU name + driver from
+  VkPhysicalDeviceVulkan12Properties, statistics), GpuTimer::resultsSerial, README schema,
+  tools/check_results.py. `--path A|B` is parsed but exits with an error until the baker / network
+  exist (no silent placeholder images).
+- Verified by script: check_results.py: 200 PNGs 800x800, silhouette vs the photo with the same
+  index, worst IoU 0.9814 (the same render against other photos gives 0.91 / 0.70 / 0.48, so the
+  index <-> pose pairing is really tested); JSON fields and statistics consistent (count = frames,
+  min <= median <= p95 <= max, gpu_total = sum of passes); `driver_info` "616.56" equals the
+  driver in the CLAUDE.md table; 0 validation messages in capture and benchmark (Debug).
+- Found: Claude's generated edit broke string literals with "\n" again (same shell-escaping
+  problem as in PR 2): fixed by hand; compile errors caught it.
+- Found: three Release runs of the same benchmark gave P4 means of 2.1 / 2.8 / 3.9 ms (laptop
+  GPU clocks / thermal state). The numbers in the report need a protocol (plugged in, fixed
+  power mode, repeated runs, report the spread); a single run is not enough.
+- NOT checked: AMD 860M and Linux; the PNGs' background (black) vs how INGP-RFL / the eval
+  composites the photos' alpha: to agree with Thanakrit before computing PSNR.
