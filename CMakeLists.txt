@@ -58,7 +58,7 @@ add_custom_target(shaders ALL DEPENDS ${SPIRV_FILES})
 # --- app
 add_executable(app src/main.cpp src/core/context.cpp src/core/timestamps.cpp src/core/mesh.cpp
                src/core/impl.cpp src/renderer/gbuffer.cpp src/renderer/shading.cpp
-               src/renderer/camera.cpp)
+               src/renderer/camera.cpp src/renderer/tonemap.cpp)
 target_include_directories(app PRIVATE src)
 target_compile_definitions(app PRIVATE SHADER_DIR="${SHADER_OUT}/" GLFW_INCLUDE_NONE)
 target_link_libraries(app PRIVATE vk-bootstrap::vk-bootstrap volk::volk_headers

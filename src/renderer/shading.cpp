@@ -4,7 +4,7 @@ void Shading::init(const Context& ctx, const GBuffer& gb) {
   const VkDevice dev = ctx.device.device;
   extent = gb.extent;
   output = createImage2D(ctx, extent, P5_OUTPUT_FORMAT,
-                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
 
   // Set 0 (frame): bindings 0-2 the G-buffer as sampled images (read with texelFetch, so no
   // sampler and no filtering), binding 3 the output as a storage image.
@@ -33,7 +33,7 @@ void Shading::init(const Context& ctx, const GBuffer& gb) {
 
   writeDescriptors(ctx, gb);
 
-  VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t)};
+  VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(P5Params)};
   VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   plci.setLayoutCount = 1;
   plci.pSetLayouts = &setLayout;
@@ -76,7 +76,7 @@ void Shading::resize(const Context& ctx, const GBuffer& gbuffer) {
   destroyImage(ctx, output);
   extent = gbuffer.extent;
   output = createImage2D(ctx, extent, P5_OUTPUT_FORMAT,
-                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
   writeDescriptors(ctx, gbuffer);
 }
 
@@ -93,14 +93,15 @@ void Shading::destroy(const Context& ctx) {
   setLayout = VK_NULL_HANDLE;
 }
 
-void Shading::record(VkCommandBuffer cmd, uint32_t debugView) const {
-  // WAR against the previous frame's P6 blit read of `output` (same queue, so the first scope
-  // covers earlier submissions). UNDEFINED: every pixel is overwritten, old contents unneeded.
-  imageBarrier(cmd, output.image, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_NONE,
+void Shading::record(VkCommandBuffer cmd, const P5Params& params) const {
+  // WAR against the previous frame's P6 fragment-shader read of `output` (same queue, so the
+  // first scope covers earlier submissions; a read needs no access mask on the source side).
+  // UNDEFINED: every pixel is overwritten, old contents unneeded.
+  imageBarrier(cmd, output.image, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-  vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t), &debugView);
+  vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params), &params);
   vkCmdDispatch(cmd, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
 }

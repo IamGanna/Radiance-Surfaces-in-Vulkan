@@ -28,7 +28,21 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
   `python tools/check_mesh_load.py` prints the same numbers from NumPy.
 - `app --check-silhouette <dir>` renders test poses 0/10/100 at 800x800 and dumps the G-buffer;
   `python tools/check_silhouette.py <dir>` reprojects the stored positions with the pose from
-  `transforms_test.json` and computes the IoU of the coverage with the photos' alpha.
+  `transforms_test.json` and computes the IoU of the coverage with the photos' alpha. It also
+  saves what P6 shows for each data debug view (`p6_<pose>_<view>.ppm`).
+- `app --check-tonemap <dir>` pushes a known HDR ramp through P6 (four exposure / tonemap
+  settings, 8-bit result); `python tools/check_tonemap.py <dir>` recomputes it in NumPy and
+  accepts at most 1/255 difference.
 
-Controls: WASD move, Q/E down/up, Shift faster, hold the right mouse button to look; the ImGui
-window selects the debug view and snaps to a test pose.
+Controls: WASD move, Q/E down/up, Shift faster, hold the right mouse button to look. The ImGui
+window has:
+- shading: path (A and B are greyed out until the baker / network exist, so only "debug" works
+  now), SH degree 0 (diffuse only) / 1 / 2 (path A only), debug view;
+- display (P6): exposure in EV, tonemap (clamp / Reinhard), render size (window / 800x800 /
+  1920x1080). The debug data views (coverage, normal, position, uv) skip exposure, tonemap and
+  the sRGB encode, because they are already colours; "hdr ramp" is radiance and goes through
+  them;
+- camera: test pose, fov.
+
+P6 does the sRGB encode itself because the swapchain format is B8G8R8A8_UNORM (no automatic
+encode); the NumPy check above covers that formula.

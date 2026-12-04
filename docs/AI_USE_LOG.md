@@ -74,3 +74,27 @@
 - NOT checked by anyone yet: normals against a reference (only looked at in the debug view);
   free-fly feel, manual window minimize/maximize, AMD 860M and Linux. UV stays 0 until xatlas
   UVs exist (Kantinun, #25).
+
+## 2026-12-04 — #35 P6 tonemap + ImGui, #37 ImGui controls (Pattharakorn)
+- Generated (Claude Code): src/renderer/tonemap.{h,cpp} and shaders/tonemap.{vert,frag} (P6 is a
+  fullscreen-triangle graphics pass: exposure, clamp / Reinhard, sRGB encode in the shader because
+  the swapchain is UNORM; ImGui drawn in the same rendering scope), P5 output changed to RGBA16F
+  and sampled by P6 (P5 -> P6 barrier with layout change, WAR barrier on the next frame's P5),
+  P5 push constants {camPos, path, shDegree, debugView}, ImGui controls (path A/B greyed out until
+  they exist, SH degree 0/1/2, debug view, exposure, tonemap, render size, fov, test pose),
+  `app --check-tonemap` with an offscreen 8-bit capture of the same P6 pass, tools/check_tonemap.py,
+  .gitignore fix (a trailing `# comment` on the silhouette_out/ line made that pattern not match).
+- Decisions (Pattharakorn): one SH-degree selector (0 = diffuse only, 1, 2), no separate
+  checkbox; debug data views bypass exposure / tonemap / sRGB; P6 is ours, not Kantinun's.
+- Verified by script, not by eye: tools/check_tonemap.py recomputes the ramp in NumPy for four
+  exposure / tonemap settings: max 1/255 difference, alpha 255 (PASS); silhouette check unchanged
+  (reprojection max 0.0027 px, IoU 0.9911 / 0.9915 / 0.9863); `app --smoke` 0 validation messages
+  with debug view, exposure, tonemap, render size, fov, resize and vsync all varied.
+- Looked at (not a measurement): the normal view and the ramp as written by the capture; the uv
+  view is black because the mesh has no UVs yet.
+- Human checked (Pattharakorn): ran the app and went through the ImGui controls (debug views,
+  exposure, tonemap, render size, fov, pose); shrinking and minimizing the window kept the
+  validation counter at 0.
+- NOT checked: Release timings (P4 1.0 ms / P5 0.014 ms / P6 0.017 ms in the Debug smoke run are
+  not for the report), AMD 860M and Linux. Whether INGP-RFL trains in
+  linear colour and writes sRGB PNGs is still an assumption (needs reference.py from Thanakrit).
