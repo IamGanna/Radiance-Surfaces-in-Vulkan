@@ -2,6 +2,7 @@
 // P6 tonemap + ImGui, with per-pass GPU timestamps.
 #include "core/context.h"
 #include "core/mesh.h"
+#include "core/results.h"
 #include "core/timestamps.h"
 #include "renderer/camera.h"
 #include "renderer/gbuffer.h"
@@ -11,6 +12,7 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
+#include <stb_image_write.h>
 
 #include <algorithm>
 #include <array>
@@ -18,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 
 constexpr uint32_t FRAMES_IN_FLIGHT = 2;
 // Render extents. By default the render extent follows the window (the G-buffer and the P5
@@ -604,6 +607,122 @@ struct App {
     }
   }
 
+  // --- results for the evaluation (#38, #40, #45) ---------------------------------------------
+
+  // --capture-test-views: render every test pose of transforms_test.json at 800x800 through the
+  // real P6 pass and write out_dir/r_<i>.png (the dataset's own file names, so eval/ can pair them
+  // with data/nerf_synthetic/lego/test/r_<i>.png), plus capture_info.json with GPU + driver.
+  // The background is black (P5 writes coverage 0 there); an evaluation has to composite the photo
+  // the same way.
+  void captureTestViews(const std::string& outDir, const char* pathName) {
+    prepareCapture(outDir);
+    const uint32_t w = gbuf.extent.width, h = gbuf.extent.height;
+    std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
+    const int count = static_cast<int>(poses.cameraToWorld.size());
+    for (int i = 0; i < count; ++i) {
+      snapToPose(i);
+      const uint8_t* rgba = captureFrame();
+      for (size_t k = 0; k < static_cast<size_t>(w) * h; ++k)
+        for (size_t c = 0; c < 3; ++c) rgb[k * 3 + c] = rgba[k * 4 + c];
+      const std::string file = outDir + "/r_" + std::to_string(i) + ".png";
+      if (!stbi_write_png(file.c_str(), static_cast<int>(w), static_cast<int>(h), 3, rgb.data(),
+                          static_cast<int>(w * 3))) {
+        std::fprintf(stderr, "cannot write %s\n", file.c_str());
+        std::abort();
+      }
+      if ((i + 1) % 50 == 0 || i + 1 == count) std::printf("captured %d / %d\n", i + 1, count);
+    }
+    nlohmann::json info = {{"schema", 1},
+                           {"scene", "lego"},
+                           {"path", pathName},
+                           {"debug_view", debugView},
+                           {"images", count},
+                           {"file_pattern", "r_<i>.png"},
+                           {"size", {w, h}},
+                           {"channels", "RGB, 8 bit; background black"},
+                           {"poses", POSES_PATH},
+                           {"exposure_ev", exposure},
+                           {"tonemap", tonemapMode == TONEMAP_CLAMP ? "clamp" : "reinhard"},
+                           {"srgb_encoded", tonemapParams().encode != 0},
+                           {"gpu", toJson(queryGpuInfo(ctx))}};
+    std::ofstream(outDir + "/capture_info.json") << info.dump(2) << "\n";
+  }
+
+  // --benchmark: fixed camera, `warmup` frames thrown away, then `frames` GPU timings per pass
+  // (vkCmdWriteTimestamp2, one measurement per recorded frame) summarised into a JSON file with
+  // vsync off. Meant for Release builds: a Debug run says so in the file and on stderr.
+  void benchmark(const std::string& jsonPath, int numFrames, int warmup, VkExtent2D extent, int pose,
+                 const char* pathName) {
+    ctx.vsync = false;  // timings are reported with vsync off
+    resized = true;     // makes drawFrame rebuild the swapchain with the new present mode
+    followWindow = false;
+    vkDeviceWaitIdle(dev());
+    setRenderExtent(extent);
+    appliedRenderSizeMode = renderSizeMode;  // the size is already applied: keep drawFrame from redoing it
+    snapToPose(pose);
+
+    std::vector<std::string> order;
+    std::map<std::string, std::vector<double>> samples;
+    std::vector<double> total, wall;
+    uint64_t lastSerial = timer.resultsSerial();
+    double t0 = glfwGetTime();
+    for (int i = 0; i < warmup + numFrames; ++i) {
+      glfwPollEvents();
+      drawFrame();
+      const double t1 = glfwGetTime();
+      if (timer.resultsSerial() != lastSerial) {  // a new set of per-pass times is available
+        lastSerial = timer.resultsSerial();
+        if (i >= warmup) {
+          double sum = 0.0;
+          for (const auto& [name, ms] : timer.results()) {
+            if (!samples.count(name)) order.push_back(name);
+            samples[name].push_back(ms);
+            sum += ms;
+          }
+          total.push_back(sum);
+        }
+      }
+      if (i >= warmup) wall.push_back((t1 - t0) * 1e3);
+      t0 = t1;
+    }
+    vkDeviceWaitIdle(dev());
+
+    const GpuInfo gpu = queryGpuInfo(ctx);
+    if (gpu.build != "Release")
+      std::fprintf(stderr, "WARNING: %s build, validation layers on: do not report these numbers\n",
+                   gpu.build.c_str());
+    nlohmann::json passes = nlohmann::json::object();
+    for (const auto& name : order) passes[name] = toJson(computeStats(samples[name]));
+    const char* modes[] = {"IMMEDIATE", "MAILBOX", "FIFO", "FIFO_RELAXED"};
+    const VkPresentModeKHR pm = ctx.swapchain.present_mode;
+    nlohmann::json out = {
+        {"schema", 1},
+        {"scene", "lego"},
+        {"path", pathName},
+        {"debug_view", debugView},
+        {"render_extent", {gbuf.extent.width, gbuf.extent.height}},
+        {"window_extent", {ctx.swapchain.extent.width, ctx.swapchain.extent.height}},
+        {"vsync", false},
+        {"present_mode", pm < 4 ? modes[pm] : "other"},
+        {"pose", poseIdx},  // after clamping to the available poses
+        {"frames", numFrames},
+        {"warmup_frames", warmup},
+        {"gpu", toJson(gpu)},
+        {"passes", passes},
+        {"gpu_total", toJson(computeStats(total))},
+        {"frame_wall_ms", toJson(computeStats(wall))},
+        {"notes", "pass times are GPU timestamps; P6 includes the ImGui overlay; gpu_total is "
+                  "the sum of the passes, frame_wall_ms is CPU time between two frames"}};
+    std::ofstream(jsonPath) << out.dump(2) << "\n";
+    std::printf("%s: %zu measurements per pass, %s, render %ux%u\n", jsonPath.c_str(), total.size(),
+                gpu.name.c_str(), gbuf.extent.width, gbuf.extent.height);
+    for (const auto& name : order) {
+      const SampleStats s = computeStats(samples[name]);
+      std::printf("  %-14s mean %7.3f  median %7.3f  p95 %7.3f ms\n", name.c_str(), s.mean,
+                  s.median, s.p95);
+    }
+  }
+
   void destroy() {
     vkDeviceWaitIdle(dev());
     ImGui_ImplVulkan_Shutdown();
@@ -646,9 +765,58 @@ static int meshInfo(const char* path) {
   return 0;
 }
 
+// Value of "--name value" anywhere after the mode, or `def`.
+static std::string option(int argc, char** argv, const char* name, const char* def) {
+  for (int i = 2; i + 1 < argc; ++i)
+    if (std::strcmp(argv[i], name) == 0) return argv[i + 1];
+  return def;
+}
+
 int main(int argc, char** argv) {
   const std::string mode = argc > 1 ? argv[1] : "";
   if (mode == "--mesh-info") return meshInfo(argc > 2 ? argv[2] : MESH_PATH);
+
+  // --capture-test-views <dir> [--path A|B|debug]    PNG of every test pose (#38)
+  // --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]
+  //                                                  per-pass GPU timings as JSON (#40)
+  // Argument errors are reported before the window and the mesh are loaded.
+  const bool capture = mode == "--capture-test-views";
+  const bool bench = mode == "--benchmark";
+  const std::string pathArg = option(argc, argv, "--path", "debug");
+  if (capture || bench) {
+    if (pathArg == "A" || pathArg == "B") {
+      std::fprintf(stderr,
+                   "--path %s is not implemented yet (needs the baker for A, network.glsl for B); "
+                   "use --path debug to exercise the pipeline\n",
+                   pathArg.c_str());
+      return 2;
+    }
+    if (pathArg != "debug") {
+      std::fprintf(stderr, "--path must be A, B or debug\n");
+      return 2;
+    }
+    if (capture && (argc < 3 || argv[2][0] == '-')) {
+      std::fprintf(stderr, "usage: app --capture-test-views <out_dir> [--path A|B|debug]\n");
+      return 2;
+    }
+  }
+  int frames = 1000, warmup = 100, pose = 0;
+  VkExtent2D renderSize = TIMING_EXTENT;
+  if (bench) {
+    frames = std::atoi(option(argc, argv, "--frames", "1000").c_str());
+    warmup = std::atoi(option(argc, argv, "--warmup", "100").c_str());
+    pose = std::atoi(option(argc, argv, "--pose", "0").c_str());
+    const std::string size = option(argc, argv, "--render-size", "1920x1080");
+    const size_t x = size.find('x');
+    const unsigned long w = x == std::string::npos ? 0 : std::strtoul(size.c_str(), nullptr, 10);
+    const unsigned long h = x == std::string::npos ? 0 : std::strtoul(size.c_str() + x + 1, nullptr, 10);
+    if (w == 0 || h == 0 || w > 16384 || h > 16384 || frames < 1 || warmup < 0) {
+      std::fprintf(stderr, "usage: app --benchmark [out.json] [--frames N>=1] [--warmup N>=0] "
+                           "[--render-size WxH] [--pose I]\n");
+      return 2;
+    }
+    renderSize = {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+  }
 
   // --smoke: run 400 frames, resizing the window, toggling vsync and snapping to test poses
   // along the way (and cycling debug view, exposure, tonemap and render size), then print
@@ -657,6 +825,19 @@ int main(int argc, char** argv) {
 
   App app;
   app.init();
+  if (capture || bench) {
+    app.path = PATH_DEBUG;
+    if (capture) {
+      app.captureTestViews(argv[2], pathArg.c_str());
+    } else {
+      const std::string out = argc > 2 && argv[2][0] != '-' ? argv[2] : "timings.json";
+      app.benchmark(out, frames, warmup, renderSize, pose, pathArg.c_str());
+    }
+    const uint32_t messages = app.ctx.validationMessages;
+    std::printf("validation messages: %u\n", messages);
+    app.destroy();
+    return messages > 0 ? 1 : 0;
+  }
   if (mode == "--check-silhouette" || mode == "--check-tonemap") {
     const std::string dir = argc > 2 ? argv[2] : "check_out";
     if (mode == "--check-silhouette") {

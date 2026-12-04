@@ -20,6 +20,9 @@ class GpuTimer {
   void end(VkCommandBuffer cmd);
 
   const std::vector<std::pair<std::string, double>>& results() const { return results_; }
+  // Increases every time `results()` is refreshed (once per recorded frame, from the third
+  // frame on). A benchmark compares it before and after a frame to take each measurement once.
+  uint64_t resultsSerial() const { return serial_; }
 
  private:
   struct Slot {
@@ -33,4 +36,5 @@ class GpuTimer {
   std::vector<Slot> slots_;
   Slot* cur_ = nullptr;
   std::vector<std::pair<std::string, double>> results_;  // name, ms
+  uint64_t serial_ = 0;
 };

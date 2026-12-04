@@ -34,6 +34,39 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
   settings, 8-bit result); `python tools/check_tonemap.py <dir>` recomputes it in NumPy and
   accepts at most 1/255 difference.
 
+- `app --capture-test-views <dir> [--path A|B|debug]` renders every test pose at 800x800 through
+  the real P6 pass and writes `<dir>/r_<i>.png` (the dataset's own names: pair with
+  `test/r_<i>.png`) and `<dir>/capture_info.json`. 8-bit RGB, background black, sRGB-encoded for
+  paths A/B. `--path A` and `B` exit with an error until the baker / network exist; `debug` writes
+  the normal view and is what exercises the pipeline today.
+- `app --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]` runs
+  with vsync off at a fixed camera (defaults: 1000 frames after 100 warm-up frames, 1920x1080,
+  pose 0) and writes per-pass GPU times (below). Use a **Release** build for numbers that go in the
+  report; a Debug run says so in the file.
+- `python tools/check_results.py <capture_dir> <timings.json>` checks both outputs (PNG count,
+  size and silhouette against the photo with the same index; JSON fields and statistics).
+
+### Results file schema (version 1)
+`timings.json` (`capture_info.json` carries the same `schema`, `scene`, `path`, `gpu` keys):
+```json
+{
+  "schema": 1, "scene": "lego", "path": "debug", "debug_view": 1,
+  "render_extent": [1920, 1080], "window_extent": [1280, 720],
+  "vsync": false, "present_mode": "IMMEDIATE", "pose": 0,
+  "frames": 1000, "warmup_frames": 100,
+  "gpu": { "name": "NVIDIA GeForce RTX 3070 Laptop GPU", "driver_name": "NVIDIA",
+           "driver_info": "616.56", "driver_version_raw": 2584608768, "vendor_id": 4318,
+           "device_id": 9373, "vulkan_api": "1.4.351", "os": "Windows", "build": "Release" },
+  "passes": { "P4 gbuffer": { "count": 1000, "mean_ms": 0, "median_ms": 0, "min_ms": 0,
+                              "max_ms": 0, "p95_ms": 0 }, "P5 shading": {}, "P6 tonemap+ui": {} },
+  "gpu_total": { "...": "same statistics, sum of the passes per frame" },
+  "frame_wall_ms": { "...": "same statistics, CPU time between two frames" },
+  "notes": "..."
+}
+```
+`gpu.driver_info` is the number in the "Our GPUs" table of CLAUDE.md. Times are GPU timestamps
+(`vkCmdWriteTimestamp2`); `p95_ms` is nearest-rank. P6 includes the ImGui overlay.
+
 Controls: WASD move, Q/E down/up, Shift faster, hold the right mouse button to look. The ImGui
 window has:
 - shading: path (A and B are greyed out until the baker / network exist, so only "debug" works

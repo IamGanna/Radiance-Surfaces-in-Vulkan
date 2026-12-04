@@ -23,7 +23,9 @@ FetchContent_Declare(glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TA
 FetchContent_Declare(glm GIT_REPOSITORY https://github.com/g-truc/glm.git GIT_TAG 1.0.1 GIT_SHALLOW ON)
 FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.92.1 GIT_SHALLOW ON)
 FetchContent_Declare(json GIT_REPOSITORY https://github.com/nlohmann/json.git GIT_TAG v3.11.3 GIT_SHALLOW ON)
-FetchContent_MakeAvailable(vk_bootstrap volk vma glfw glm imgui json)
+# stb has no releases: pinned to a commit (header-only, MIT / public domain; only stb_image_write is used)
+FetchContent_Declare(stb GIT_REPOSITORY https://github.com/nothings/stb.git GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799)
+FetchContent_MakeAvailable(vk_bootstrap volk vma glfw glm imgui json stb)
 
 # Dear ImGui ships no CMake; build the core + GLFW/Vulkan backends, loading Vulkan through volk.
 add_library(imgui STATIC
@@ -58,8 +60,8 @@ add_custom_target(shaders ALL DEPENDS ${SPIRV_FILES})
 # --- app
 add_executable(app src/main.cpp src/core/context.cpp src/core/timestamps.cpp src/core/mesh.cpp
                src/core/impl.cpp src/renderer/gbuffer.cpp src/renderer/shading.cpp
-               src/renderer/camera.cpp src/renderer/tonemap.cpp)
-target_include_directories(app PRIVATE src)
+               src/renderer/camera.cpp src/renderer/tonemap.cpp src/core/results.cpp)
+target_include_directories(app PRIVATE src ${stb_SOURCE_DIR})
 target_compile_definitions(app PRIVATE SHADER_DIR="${SHADER_OUT}/" GLFW_INCLUDE_NONE)
 target_link_libraries(app PRIVATE vk-bootstrap::vk-bootstrap volk::volk_headers
                       GPUOpen::VulkanMemoryAllocator glfw glm::glm imgui nlohmann_json::nlohmann_json)

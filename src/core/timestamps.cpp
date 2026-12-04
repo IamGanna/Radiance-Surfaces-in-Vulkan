@@ -35,6 +35,7 @@ void GpuTimer::beginFrame(VkCommandBuffer cmd, uint32_t frame) {
         const uint64_t ticks = ((ts[2 * i + 1] & mask_) - (ts[2 * i] & mask_)) & mask_;
         results_.emplace_back(cur_->names[i], static_cast<double>(ticks) * periodNs_ * 1e-6);
       }
+      ++serial_;
     }
   }
   cur_->names.clear();
