@@ -1,11 +1,12 @@
 // Vulkan 1.3 renderer, work in progress: P4 G-buffer -> P5 shading (debug views for now) ->
-// P6 present + ImGui, with per-pass GPU timestamps.
+// P6 tonemap + ImGui, with per-pass GPU timestamps.
 #include "core/context.h"
 #include "core/mesh.h"
 #include "core/timestamps.h"
 #include "renderer/camera.h"
 #include "renderer/gbuffer.h"
 #include "renderer/shading.h"
+#include "renderer/tonemap.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -19,10 +20,12 @@
 #include <fstream>
 
 constexpr uint32_t FRAMES_IN_FLIGHT = 2;
-// The render extent follows the window (the G-buffer and P5 output are recreated on resize).
-// --check-silhouette pins it to 800x800 to match the dataset photos pixel for pixel; P6 then
-// scales it into the window with the aspect ratio kept.
+// Render extents. By default the render extent follows the window (the G-buffer and the P5
+// output are recreated on resize). The ImGui "render size" can pin it: 800x800 matches the
+// dataset photos pixel for pixel, 1920x1080 is the size timings are reported at. P6 scales the
+// result into the window with the aspect ratio kept.
 constexpr VkExtent2D DATASET_EXTENT{800, 800};
+constexpr VkExtent2D TIMING_EXTENT{1920, 1080};
 constexpr const char* MESH_PATH = "data/lego/mesh.ply";
 constexpr const char* POSES_PATH = "data/nerf_synthetic/lego/transforms_test.json";
 
@@ -44,14 +47,25 @@ struct App {
   MeshGpu mesh;
   GBuffer gbuf;
   Shading shade;
+  Tonemap tone;
   Camera camera;
   TestPoses poses;
   int poseIdx = 0;
-  int debugView = DEBUG_NORMAL;
 
-  // Readback of the G-buffer position image, used by --check-silhouette.
-  Buffer readback;    // G-buffer position, RGBA32F
-  Buffer readbackP5;  // P5 output, RGBA8
+  // UI state
+  int path = PATH_DEBUG;  // path A / B are not implemented yet (needs baker / network.glsl)
+  int shDegree = 2;       // 0 (diffuse only), 1, 2: path A only
+  int debugView = DEBUG_NORMAL;
+  float exposure = 0.f;  // EV
+  int tonemapMode = TONEMAP_CLAMP;
+  int renderSizeMode = 0;         // 0 window, 1 dataset 800x800, 2 timing 1920x1080
+  int appliedRenderSizeMode = 0;  // the mode the current render extent was made for
+
+  // Evaluation captures (--check-silhouette, --check-tonemap): the P6 pass is repeated into an
+  // offscreen 8-bit image, so what is read back is exactly what the shader displays.
+  Image captureImg;
+  Buffer readback;     // G-buffer position, RGBA32F (silhouette check only)
+  Buffer readbackOut;  // P6 result, RGBA8
   bool captureNext = false;
 
   bool resized = false;
@@ -95,6 +109,8 @@ struct App {
     loadScene();
     gbuf.init(ctx, ctx.swapchain.extent);
     shade.init(ctx, gbuf);
+    tone.init(ctx, ctx.swapchain.image_format);
+    tone.setSource(ctx, shade.output.view);
     createSizeDependent();
     initImGui();
     snapToPose(0);
@@ -125,8 +141,8 @@ struct App {
     camera.setFromCameraToWorld(poses.cameraToWorld[static_cast<size_t>(poseIdx)]);
   }
 
-  // Only the per-swapchain-image semaphores depend on the swapchain now: the G-buffer and the
-  // P5 output have the fixed render extent.
+  // Only the per-swapchain-image semaphores depend on the swapchain: the G-buffer and the P5
+  // output have their own render extent.
   void createSizeDependent() {
     // Only grow: destroying a semaphore a past present may still reference is invalid.
     while (renderDone.size() < ctx.swapImages.size()) {
@@ -135,11 +151,24 @@ struct App {
     }
   }
 
-  // Recreates the G-buffer and the P5 output. The device must be idle (callers wait first).
+  // Recreates the G-buffer and the P5 output and re-points P6 at the new HDR image. The device
+  // must be idle (callers wait first).
   void setRenderExtent(VkExtent2D extent) {
     if (extent.width == gbuf.extent.width && extent.height == gbuf.extent.height) return;
     gbuf.resize(ctx, extent);
     shade.resize(ctx, gbuf);
+    tone.setSource(ctx, shade.output.view);
+  }
+
+  // Applies the "render size" choice. Runs at the start of a frame, never mid-recording.
+  void applyRenderSize() {
+    vkDeviceWaitIdle(dev());
+    followWindow = renderSizeMode == 0;
+    const VkExtent2D target = renderSizeMode == 0   ? ctx.swapchain.extent
+                              : renderSizeMode == 1 ? DATASET_EXTENT
+                                                    : TIMING_EXTENT;
+    setRenderExtent(target);
+    appliedRenderSizeMode = renderSizeMode;
   }
 
   void recreateSwapchain() {
@@ -214,6 +243,26 @@ struct App {
     }
   }
 
+  P5Params p5Params() const {
+    P5Params p;
+    p.camPos = glm::vec4(camera.pos, 1.f);
+    p.path = static_cast<uint32_t>(path);
+    p.shDegree = static_cast<uint32_t>(shDegree);
+    p.debugView = static_cast<uint32_t>(debugView);
+    return p;
+  }
+
+  // Radiance (path A/B and the HDR ramp) goes through exposure, tonemap and sRGB. The other
+  // debug views are data already mapped to colours: they skip the transfer function, otherwise
+  // they would look washed out.
+  TonemapParams tonemapParams() const {
+    TonemapParams t;
+    t.exposure = exposure;
+    t.mode = static_cast<uint32_t>(tonemapMode);
+    t.encode = (path != PATH_DEBUG || debugView == DEBUG_RAMP) ? 1u : 0u;
+    return t;
+  }
+
   void drawUi() {
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -225,8 +274,34 @@ struct App {
     for (const auto& [name, ms] : timer.results()) ImGui::Text("%-14s %7.3f ms", name.c_str(), ms);
     if (ImGui::Checkbox("vsync", &ctx.vsync)) resized = true;  // forces swapchain rebuild
     ImGui::Text("validation messages: %u", ctx.validationMessages);
-    ImGui::Separator();
-    ImGui::Combo("debug view", &debugView, "coverage\0normal\0position\0uv\0");
+
+    ImGui::SeparatorText("shading");
+    // Path A needs the baked SH textures (baker, #4), path B needs network.glsl (#3).
+    ImGui::BeginDisabled();
+    ImGui::RadioButton("path A (SH)", &path, PATH_A);
+    ImGui::SameLine();
+    ImGui::RadioButton("path B (network)", &path, PATH_B);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::RadioButton("debug", &path, PATH_DEBUG);
+    ImGui::BeginDisabled(path != PATH_A);  // SH only exists in path A
+    ImGui::Combo("SH degree", &shDegree, "0 (diffuse only)\000" "1\000" "2\000");
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(path != PATH_DEBUG);
+    ImGui::Combo("debug view", &debugView, "coverage\000normal\000position\000uv\000hdr ramp (test)\000");
+    ImGui::EndDisabled();
+
+    ImGui::SeparatorText("display (P6)");
+    const bool encode = tonemapParams().encode != 0;
+    ImGui::BeginDisabled(!encode);  // debug data views bypass exposure, tonemap and sRGB
+    ImGui::SliderFloat("exposure (EV)", &exposure, -4.f, 4.f, "%.2f");
+    ImGui::Combo("tonemap", &tonemapMode, "clamp\000Reinhard\000");
+    ImGui::EndDisabled();
+    if (!encode) ImGui::TextDisabled("data view: no exposure, tonemap or sRGB");
+    ImGui::Combo("render size", &renderSizeMode,
+                 "window\000" "800x800 (dataset)\000" "1920x1080 (timing)\000");
+
+    ImGui::SeparatorText("camera");
     ImGui::SliderInt("test pose", &poseIdx, 0, static_cast<int>(poses.cameraToWorld.size()) - 1);
     ImGui::SameLine();
     if (ImGui::Button("snap")) snapToPose(poseIdx);
@@ -252,6 +327,8 @@ struct App {
     const VkImage swapImage = ctx.swapImages[imageIndex];
     const VkExtent2D ext = ctx.swapchain.extent;
     const VkExtent2D rext = gbuf.extent;
+    const bool capture = captureNext;  // --check-* modes only
+    const TonemapParams tp = tonemapParams();
 
     // --- P4 (graphics): mesh -> depth, uv, position, normal
     timer.begin(cmd, "P4 gbuffer");
@@ -259,71 +336,44 @@ struct App {
     gbuf.record(cmd, mesh, camera.proj(aspect) * camera.view());
     timer.end(cmd);
 
-    // --- P5 (compute): debug view of the G-buffer into the output image
+    // --- P5 (compute): G-buffer -> linear HDR image
     timer.begin(cmd, "P5 shading");
-    shade.record(cmd, static_cast<uint32_t>(debugView));
+    shade.record(cmd, p5Params());
     timer.end(cmd);
 
-    const bool capture = captureNext;  // --check-silhouette only
-    if (capture) recordReadback(cmd);
-
-    // --- P6 (graphics): scale the P5 output into the window, then ImGui
-    timer.begin(cmd, "P6 tonemap+ui");
-    // RAW: compute writes -> blit reads (and the capture copy reads, when capturing).
+    // P5 -> P6 (RAW): the compute shader's storage writes must be visible to P6's sampled read,
+    // and the image changes from GENERAL (storage) to the layout a sampled image needs.
     imageBarrier(cmd, shade.output.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                 VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
-                 VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
-                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    if (capture) recordOutputReadback(cmd);
-    // srcStage ALL_TRANSFER matches the acquire semaphore's wait stage (clear and blit are both
-    // transfer-class), chaining the transition after the presentation engine released the image.
-    imageBarrier(cmd, swapImage, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_NONE,
-                 VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    // Black bars around the aspect-preserving blit: clear the whole image first.
-    const VkClearColorValue black{{0.f, 0.f, 0.f, 1.f}};
-    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdClearColorImage(cmd, swapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
-    // WAW: clear -> blit write, same layout.
-    imageBarrier(cmd, swapImage, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
-                 VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT,
-                 VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (capture && readback.buffer) recordPositionReadback(cmd);
 
-    const float scale = std::min(static_cast<float>(ext.width) / static_cast<float>(rext.width),
-                                 static_cast<float>(ext.height) / static_cast<float>(rext.height));
-    const int32_t dw = static_cast<int32_t>(std::lround(static_cast<float>(rext.width) * scale));
-    const int32_t dh = static_cast<int32_t>(std::lround(static_cast<float>(rext.height) * scale));
-    const int32_t x0 = (static_cast<int32_t>(ext.width) - dw) / 2;
-    const int32_t y0 = (static_cast<int32_t>(ext.height) - dh) / 2;
-    VkImageBlit region{};
-    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.srcOffsets[1] = {static_cast<int32_t>(rext.width), static_cast<int32_t>(rext.height), 1};
-    region.dstSubresource = region.srcSubresource;
-    region.dstOffsets[0] = {x0, y0, 0};
-    region.dstOffsets[1] = {x0 + dw, y0 + dh, 1};
-    vkCmdBlitImage(cmd, shade.output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swapImage,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
-    // RAW/WAW: blit writes -> color attachment load + write (ImGui draws on top).
-    imageBarrier(cmd, swapImage, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-
+    // --- P6 (graphics): HDR -> display colours into the window, then ImGui on top
+    timer.begin(cmd, "P6 tonemap+ui");
+    // The acquire semaphore waits at COLOR_ATTACHMENT_OUTPUT (the first use of the swapchain
+    // image is the clear of the rendering below); srcStage matches it, chaining the transition
+    // after the presentation engine has released the image. Old contents are not needed.
+    imageBarrier(cmd, swapImage, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     color.imageView = ctx.swapViews[imageIndex];
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;  // keep the blit
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;  // black bars around the aspect-preserving image
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color.clearValue.color = {{0.f, 0.f, 0.f, 1.f}};
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = {{0, 0}, ext};
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &color;
     vkCmdBeginRendering(cmd, &ri);
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+    tone.draw(cmd, false, fitRect(rext, ext), tp);
+    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);  // sets its own viewport
     vkCmdEndRendering(cmd);
+    if (capture && readbackOut.buffer) recordCaptureTarget(cmd, tp);
     timer.end(cmd);
 
     // Color writes done -> present. Visibility to the presentation engine comes from the
@@ -336,10 +386,45 @@ struct App {
     captureNext = false;  // the capture was recorded into this command buffer
   }
 
+  // The same P6 pass again, into the offscreen 8-bit target at the full render extent, then a
+  // copy to the host-visible buffer. Used by the --check-* modes (and the evaluation capture).
+  void recordCaptureTarget(VkCommandBuffer cmd, const TonemapParams& tp) {
+    // WAR against the previous capture's copy out of this image; contents are not needed.
+    imageBarrier(cmd, captureImg.image, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_NONE,
+                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    color.imageView = captureImg.view;
+    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color.clearValue.color = {{0.f, 0.f, 0.f, 1.f}};
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, gbuf.extent};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &color;
+    vkCmdBeginRendering(cmd, &ri);
+    tone.draw(cmd, true, VkRect2D{{0, 0}, gbuf.extent}, tp);
+    vkCmdEndRendering(cmd);
+    // RAW: colour writes -> the copy's transfer read.
+    imageBarrier(cmd, captureImg.image, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                 VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {gbuf.extent.width, gbuf.extent.height, 1};
+    vkCmdCopyImageToBuffer(cmd, captureImg.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           readbackOut.buffer, 1, &copy);
+    hostReadBarrier(cmd, readbackOut.buffer);
+  }
+
   // Copy the G-buffer position image to the host-visible buffer. It sits in
   // SHADER_READ_ONLY_OPTIMAL after P4; P5 has read it by now, so this is WAR (no access needed
   // on the source side). The next frame's P4 re-initialises it from UNDEFINED.
-  void recordReadback(VkCommandBuffer cmd) {
+  void recordPositionReadback(VkCommandBuffer cmd) {
     imageBarrier(cmd, gbuf.position.image, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                  VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -349,16 +434,6 @@ struct App {
     vkCmdCopyImageToBuffer(cmd, gbuf.position.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            readback.buffer, 1, &copy);
     hostReadBarrier(cmd, readback.buffer);
-  }
-
-  // Copy the P5 output (already in TRANSFER_SRC_OPTIMAL for the blit) to the second buffer.
-  void recordOutputReadback(VkCommandBuffer cmd) {
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {shade.extent.width, shade.extent.height, 1};
-    vkCmdCopyImageToBuffer(cmd, shade.output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           readbackP5.buffer, 1, &copy);
-    hostReadBarrier(cmd, readbackP5.buffer);
   }
 
   // Make a finished copy visible to the host read that follows the fence wait.
@@ -380,6 +455,7 @@ struct App {
   void drawFrame() {
     Frame& f = frames[frameIndex % FRAMES_IN_FLIGHT];
     VK_CHECK(vkWaitForFences(dev(), 1, &f.fence, VK_TRUE, UINT64_MAX));
+    if (renderSizeMode != appliedRenderSizeMode) applyRenderSize();
 
     uint32_t imageIndex = 0;
     VkResult r = vkAcquireNextImageKHR(dev(), ctx.swapchain.swapchain, UINT64_MAX, f.acquired,
@@ -397,7 +473,7 @@ struct App {
 
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     wait.semaphore = f.acquired;
-    wait.stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;  // first swapchain access is the clear
+    wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;  // first swapchain use: the clear
     VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     signal.semaphore = renderDone[imageIndex];
     signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -427,11 +503,34 @@ struct App {
     }
   }
 
-  // RGBA8 -> binary PPM (alpha dropped), for looking at the P5 output.
-  void writePpm(const std::string& path, const uint8_t* rgba) const {
-    std::ofstream out(path, std::ios::binary);
-    out << "P6\n" << shade.extent.width << ' ' << shade.extent.height << "\n255\n";
-    std::vector<char> rgb(static_cast<size_t>(shade.extent.width) * shade.extent.height * 3);
+  // --- evaluation checks -------------------------------------------------------------------
+
+  // Pins the render extent to the dataset's 800x800 and creates the offscreen capture target.
+  void prepareCapture(const std::string& outDir) {
+    std::filesystem::create_directories(outDir);
+    followWindow = false;  // the photos are 800x800: render at exactly that, whatever the window is
+    vkDeviceWaitIdle(dev());
+    setRenderExtent(DATASET_EXTENT);
+    captureImg = createImage2D(ctx, gbuf.extent, CAPTURE_FORMAT,
+                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    readbackOut = createReadbackBuffer(
+        ctx, static_cast<VkDeviceSize>(gbuf.extent.width) * gbuf.extent.height * 4);
+  }
+
+  // Renders one frame with a capture and returns the P6 result (RGBA8, row 0 = top).
+  const uint8_t* captureFrame() {
+    captureNext = true;
+    while (captureNext) drawFrame();  // retries if the swapchain was out of date
+    vkDeviceWaitIdle(dev());
+    VK_CHECK(vmaInvalidateAllocation(ctx.allocator, readbackOut.alloc, 0, VK_WHOLE_SIZE));
+    return static_cast<const uint8_t*>(readbackOut.mapped);
+  }
+
+  // RGBA8 -> binary PPM (alpha dropped), for looking at what P6 produced.
+  void writePpm(const std::string& file, const uint8_t* rgba) const {
+    std::ofstream out(file, std::ios::binary);
+    out << "P6\n" << gbuf.extent.width << ' ' << gbuf.extent.height << "\n255\n";
+    std::vector<char> rgb(static_cast<size_t>(gbuf.extent.width) * gbuf.extent.height * 3);
     for (size_t i = 0; i < rgb.size() / 3; ++i)
       for (size_t c = 0; c < 3; ++c) rgb[i * 3 + c] = static_cast<char>(rgba[i * 4 + c]);
     out.write(rgb.data(), static_cast<std::streamsize>(rgb.size()));
@@ -440,25 +539,17 @@ struct App {
   // --check-silhouette: render test poses, write the G-buffer coverage (position.w) as PGM files
   // and the raw position image. tools/check_silhouette.py compares them with the dataset photos.
   void checkSilhouette(const std::string& outDir) {
-    std::filesystem::create_directories(outDir);
-    followWindow = false;  // the photos are 800x800: render at exactly that, whatever the window is
-    vkDeviceWaitIdle(dev());
-    setRenderExtent(DATASET_EXTENT);
+    prepareCapture(outDir);
     const VkDeviceSize bytes = static_cast<VkDeviceSize>(gbuf.extent.width) * gbuf.extent.height * 16;
     readback = createReadbackBuffer(ctx, bytes);
-    readbackP5 = createReadbackBuffer(
-        ctx, static_cast<VkDeviceSize>(shade.extent.width) * shade.extent.height * 4);
+    path = PATH_DEBUG;
     for (int pose : {0, 10, 100}) {
       snapToPose(pose);
-      // Every debug view of this pose, to see what P5 really produces.
+      // Every data debug view of this pose, to see what P5 + P6 really produce.
       for (uint32_t view = 0; view < 4; ++view) {
         debugView = static_cast<int>(view);
-        captureNext = true;
-        while (captureNext) drawFrame();  // retries if the swapchain was out of date
-        vkDeviceWaitIdle(dev());
-        VK_CHECK(vmaInvalidateAllocation(ctx.allocator, readbackP5.alloc, 0, VK_WHOLE_SIZE));
-        writePpm(outDir + "/p5_" + std::to_string(pose) + "_" + std::to_string(view) + ".ppm",
-                 static_cast<const uint8_t*>(readbackP5.mapped));
+        const uint8_t* rgba = captureFrame();
+        writePpm(outDir + "/p6_" + std::to_string(pose) + "_" + std::to_string(view) + ".ppm", rgba);
       }
       VK_CHECK(vmaInvalidateAllocation(ctx.allocator, readback.alloc, 0, VK_WHOLE_SIZE));
       const float* px = static_cast<const float*>(readback.mapped);
@@ -469,10 +560,10 @@ struct App {
         mask[i] = px[i * 4 + 3] > 0.5f ? 255 : 0;
         covered += mask[i] ? 1 : 0;
       }
-      const std::string path = outDir + "/sil_" + std::to_string(pose) + ".pgm";
-      std::ofstream out(path, std::ios::binary);
+      const std::string maskPath = outDir + "/sil_" + std::to_string(pose) + ".pgm";
+      std::ofstream out(maskPath, std::ios::binary);
       if (!out) {
-        std::fprintf(stderr, "cannot write %s\n", path.c_str());
+        std::fprintf(stderr, "cannot write %s\n", maskPath.c_str());
         std::abort();
       }
       out << "P5\n" << gbuf.extent.width << ' ' << gbuf.extent.height << "\n255\n";
@@ -482,7 +573,34 @@ struct App {
       std::ofstream raw(outDir + "/pos_" + std::to_string(pose) + ".f32", std::ios::binary);
       raw.write(reinterpret_cast<const char*>(px), static_cast<std::streamsize>(bytes));
       std::printf("pose %d: coverage %.2f%% -> %s\n", pose,
-                  100.0 * static_cast<double>(covered) / static_cast<double>(n), path.c_str());
+                  100.0 * static_cast<double>(covered) / static_cast<double>(n), maskPath.c_str());
+    }
+  }
+
+  // --check-tonemap: render the known HDR ramp (P5 debug view 4) through P6 with a few
+  // exposure / tonemap settings and write the 8-bit result. tools/check_tonemap.py recomputes
+  // it in NumPy. The case table must match the one in that script.
+  void checkTonemap(const std::string& outDir) {
+    prepareCapture(outDir);
+    snapToPose(0);
+    path = PATH_DEBUG;
+    debugView = DEBUG_RAMP;
+    struct Case {
+      float ev;
+      int mode;
+    };
+    const Case cases[] = {{0.f, TONEMAP_CLAMP}, {0.f, TONEMAP_REINHARD}, {1.f, TONEMAP_CLAMP},
+                          {-1.f, TONEMAP_REINHARD}};
+    for (size_t k = 0; k < std::size(cases); ++k) {
+      exposure = cases[k].ev;
+      tonemapMode = cases[k].mode;
+      const uint8_t* rgba = captureFrame();
+      const std::string file = outDir + "/tone_" + std::to_string(k) + ".rgba";
+      std::ofstream out(file, std::ios::binary);
+      out.write(reinterpret_cast<const char*>(rgba),
+                static_cast<std::streamsize>(gbuf.extent.width) * gbuf.extent.height * 4);
+      std::printf("case %zu: exposure %+.1f EV, tonemap %s -> %s\n", k, cases[k].ev,
+                  cases[k].mode == TONEMAP_CLAMP ? "clamp" : "reinhard", file.c_str());
     }
   }
 
@@ -493,7 +611,9 @@ struct App {
     ImGui::DestroyContext();
     timer.destroy();
     if (readback.buffer) destroyBuffer(ctx, readback);
-    if (readbackP5.buffer) destroyBuffer(ctx, readbackP5);
+    if (readbackOut.buffer) destroyBuffer(ctx, readbackOut);
+    if (captureImg.image) destroyImage(ctx, captureImg);
+    tone.destroy(ctx);
     shade.destroy(ctx);
     gbuf.destroy(ctx);
     destroyMesh(ctx, mesh);
@@ -531,15 +651,19 @@ int main(int argc, char** argv) {
   if (mode == "--mesh-info") return meshInfo(argc > 2 ? argv[2] : MESH_PATH);
 
   // --smoke: run 400 frames, resizing the window, toggling vsync and snapping to test poses
-  // along the way, then print timings and the validation message count. Used to check a build
-  // end to end.
+  // along the way (and cycling debug view, exposure, tonemap and render size), then print
+  // timings and the validation message count. Used to check a build end to end.
   const bool smoke = mode == "--smoke";
-  const bool silhouette = mode == "--check-silhouette";
 
   App app;
   app.init();
-  if (silhouette) {
-    app.checkSilhouette(argc > 2 ? argv[2] : "silhouette_out");
+  if (mode == "--check-silhouette" || mode == "--check-tonemap") {
+    const std::string dir = argc > 2 ? argv[2] : "check_out";
+    if (mode == "--check-silhouette") {
+      app.checkSilhouette(dir);
+    } else {
+      app.checkTonemap(dir);
+    }
     const uint32_t messages = app.ctx.validationMessages;
     std::printf("validation messages: %u\n", messages);
     app.destroy();
@@ -556,7 +680,10 @@ int main(int argc, char** argv) {
         glfwSetWindowSize(app.ctx.window, 800 + 97 * k, 500 + 61 * k);
         app.snapToPose(k * 37);
         app.camera.fovX = glm::radians(40.f + 10.f * static_cast<float>(k));  // exercise the fov slider's range
-        app.debugView = k % 4;
+        app.debugView = k % 5;
+        app.exposure = static_cast<float>(k % 5) - 2.f;
+        app.tonemapMode = k % 2;
+        app.renderSizeMode = k % 3;
       }
       if (i == 200) {
         app.ctx.vsync = false;

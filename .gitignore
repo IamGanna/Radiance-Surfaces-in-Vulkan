@@ -1,6 +1,8 @@
 build/
 data/
-silhouette_out/  # output of app --check-silhouette
+# output of app --check-silhouette / --check-tonemap (a trailing comment would break the pattern)
+silhouette_out/
+tonemap_out/
 
 # editors / OS
 .vs/
