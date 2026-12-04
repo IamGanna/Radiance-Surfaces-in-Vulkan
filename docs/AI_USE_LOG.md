@@ -119,3 +119,33 @@
   power mode, repeated runs, report the spread); a single run is not enough.
 - NOT checked: AMD 860M and Linux; the PNGs' background (black) vs how INGP-RFL / the eval
   composites the photos' alpha: to agree with Thanakrit before computing PSNR.
+
+## 2026-12-04 — INGP-RFL baseline timing, tools/bench_ingp_rfl.py (Pattharakorn)
+- Generated (Claude Code): tools/bench_ingp_rfl.py (pyngp, Python 3.11): loads the trained lego
+  snapshot, times INGP-RFL's volume (ray marching) and surface renderers at 1920x1080, one sample
+  per pixel, on a fixed pose 0 and on all 200 test poses, writes JSON in the layout of the app's
+  timings.json plus GPU clock / temperature / throttle reasons per block and the device -> host
+  copy cost. README section.
+- Read from INGP-RFL's scripts/run.py (not guessed): its evaluation uses a black background,
+  snaps to pixel centres, 8 spp, min transmittance 1e-4, converts the linear render with
+  linear_to_srgb before PSNR. This settles two open items of the earlier entries: the black
+  background of our capture matches INGP-RFL's evaluation, and the network output is linear, so
+  encoding sRGB in P6 is right. Its own results on lego: PSNR 31.92 dB (volume), 31.18 dB (surface).
+- Verified by script: the timed setup first renders poses 0-2 (800x800, 8 spp) and compares with
+  the PNGs INGP-RFL's own --test_transforms run saved: 74-77 dB (volume), 66-73 dB (surface); the
+  script refuses to time below 40 dB.
+- Result (RTX 3070 Laptop, driver 616.56, two runs after letting the GPU cool): pose 0 at
+  1920x1080 median 104.6 / 103.5 ms (volume), 84.3 / 85.0 ms (surface); mean over the 200 test
+  poses 147 / 139 ms (volume), 119 / 119 ms (surface). Pose 0 repeats within 1 %; all-poses mean
+  within 6 %. Device -> host copy of the image 3.7-7.5 ms is inside these numbers (the app's
+  numbers are GPU-only timestamps).
+- Found: the GPU sat at 91-94 C with its SM clock at 210 of 2100 MHz (throttle reason 0x20, thermal)
+  during the first attempts; the same code then gave 98 ms and 470 ms for volume. That also explains
+  the run-to-run spread of the app's own P4 numbers. Even in the good runs the clock moved between
+  800 and 1600 MHz, so every benchmark needs the clock / temperature recorded next to it.
+- Implication for the targets (arithmetic, nothing measured for our renderer yet): 10x faster than
+  the volume baseline at pose 0 means <= 10.5 ms, vs the surface renderer <= 8.4 ms. Our budgets
+  (path A 8 ms, path B 16.6 ms) fit that for path A; path B at 16.6 ms is only ~6x the pose-0
+  volume time and ~8.8x the all-poses mean. To be discussed with the team.
+- NOT checked: other GPUs, whether the app's benchmark should also cycle all test poses (it
+  measures a fixed pose 0, like `passes` here), recording clocks inside the app's own JSON.

@@ -7,6 +7,7 @@ tonemap_out/
 capture_out/
 timings.json
 bench_*.json
+ingp_*.json
 
 # editors / OS
 .vs/
