@@ -196,3 +196,18 @@
   src/testbed_nerf.cu (around line 2288) converts sRGB to linear before
   accumulation when training.linear_colors is false. Use rgb_linear for a
   linear P5 output. Confirm the training setting before final evaluation.
+
+## 2026-12-06 — Thanakrit, Windows setup and GPU verification (#12, #13)
+- Codex restored 419 archive files after CRC and overlap checks. Both existing
+  photos and the test poses were byte-identical. The new Python 3.13 export
+  matched network.bin and network.json. All 14 tests passed. Across PCs the
+  NumPy fixture had max RGB difference 3.58e-7. Native accuracy remains open.
+- Reproduced the black-background sRGB image fallback on 104 and 105 at
+  30.80 and 30.52 dB against GT, MAE 0.003081 and 0.003132 vs INGP surface.
+- Codex installed SDK 1.4.363.0, built Debug with VS 2022 and CMake 3.31.6,
+  and updated the GPU table and README. RTX 4070 SUPER, driver 610.88,
+  Windows 11 Home 26200, Vulkan API 1.4.341. After an isolated triangle test,
+  the 400-frame Lego smoke test, 200 debug captures and 200-frame timing
+  check each reported zero validation messages. check_results.py passed
+  with worst silhouette IoU 0.9814. Debug timings are excluded from targets.
+- Human follow-up remains manual window interaction and teammate hardware checks.

@@ -58,7 +58,7 @@ Report every timing with the GPU and driver from this table. The build needs Vul
 |---|---|---|---|---|
 | Pattharakorn | NVIDIA GeForce RTX 3070 Laptop GPU (8 GB) | 616.56 | Windows 11 | 1.4.357.0 |
 | Kantinun | AMD Radeon 860M (iGPU) | TODO (#12) | TODO | TODO |
-| Thanakrit | TODO (#12) | | | |
+| Thanakrit | NVIDIA GeForce RTX 4070 SUPER (12 GB) | 610.88 | Windows 11 Home (26200) | 1.4.363.0 |
 
 ## Repo layout
 src/core/       Vulkan context, swapchain, frame loop, timestamps, buffers/images helpers
