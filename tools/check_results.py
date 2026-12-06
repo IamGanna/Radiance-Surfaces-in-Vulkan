@@ -36,7 +36,7 @@ def check_capture(out_dir):
     out = Path(out_dir)
     info = json.loads((out / "capture_info.json").read_text())
     check_gpu(info["gpu"], "capture_info.json")
-    assert info["path"] == "debug", "this check needs a capture made with --path debug"
+    assert info["path"] in ("debug", "B"), "this check needs a capture made with --path debug or B"
     n = len(json.loads((DATA / "transforms_test.json").read_text())["frames"])
     assert info["images"] == n, f"capture_info says {info['images']} images, dataset has {n}"
     worst = 1.0
@@ -51,6 +51,38 @@ def check_capture(out_dir):
         worst = min(worst, iou)
         assert iou >= MIN_IOU, f"r_{i}.png: IoU {iou:.4f} with the photo's alpha < {MIN_IOU}"
     print(f"capture: {n} images {SIZE}x{SIZE} RGB, worst silhouette IoU {worst:.4f} -> PASS")
+    if info["path"] == "B":
+        check_quality(out, n)
+
+
+def psnr(a, b):
+    return 10 * np.log10(1.0 / np.mean((a - b) ** 2))
+
+
+def check_quality(out, n):
+    """Path B draws the network's colour on the extracted mesh with one sample per pixel. Compares
+    with the dataset photos (composited on black, as INGP-RFL's evaluation does) and, if its own
+    renders are there, with INGP-RFL's surface renders (data/lego/ingp_rfl_test). The numbers are
+    reported; the assertion is only a sanity floor, the project target (within 2 dB of INGP-RFL)
+    is judged by the team on the report's numbers."""
+    ref_dir = Path("data/lego/ingp_rfl_test")
+    mine_gt, ingp_gt, mine_ingp = [], [], []
+    for i in range(n):
+        mine = iio.imread(out / f"r_{i}.png").astype(np.float64) / 255
+        g = iio.imread(DATA / "test" / f"r_{i}.png").astype(np.float64) / 255
+        gt = g[..., :3] * g[..., 3:4]
+        mine_gt.append(psnr(mine, gt))
+        ref = ref_dir / f"test_{i:04d}_surface_0.50.png"
+        if ref.exists():
+            ingp = iio.imread(ref)[..., :3].astype(np.float64) / 255
+            ingp_gt.append(psnr(ingp, gt))
+            mine_ingp.append(psnr(mine, ingp))
+    msg = f"path B vs photos: mean PSNR {np.mean(mine_gt):.2f} dB over {n} poses"
+    if ingp_gt:
+        msg += (f"; INGP-RFL surface vs photos {np.mean(ingp_gt):.2f} dB (gap {np.mean(ingp_gt) - np.mean(mine_gt):.2f} dB);"
+                f" path B vs INGP-RFL surface {np.mean(mine_ingp):.2f} dB")
+    print(msg)
+    assert np.mean(mine_gt) > 25.0, "path B is far from the photos: something is wrong"
 
 
 def check_bench(path):

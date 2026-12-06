@@ -1,5 +1,6 @@
 #pragma once
 #include "core/context.h"
+#include "network/network.h"
 #include "renderer/gbuffer.h"
 
 #include <glm/glm.hpp>
@@ -36,11 +37,19 @@ struct Shading {
   VkDescriptorSet set = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
+  // Path B: shade_b.comp with the network in set 1. Only exists after initPathB().
+  VkPipelineLayout layoutB = VK_NULL_HANDLE;
+  VkPipeline pipelineB = VK_NULL_HANDLE;
+  const Network* network = nullptr;  // owned by the caller, must outlive this object
   VkExtent2D extent{};
 
   void writeDescriptors(const Context& ctx, const GBuffer& gbuffer) const;
 
   void init(const Context& ctx, const GBuffer& gbuffer);
+  // Makes path B available: builds its pipeline for `net`'s descriptor set layout and remembers
+  // the network to bind in record().
+  void initPathB(const Context& ctx, const Network& net);
+  bool hasPathB() const { return pipelineB != VK_NULL_HANDLE; }
   // Recreates `output` at the G-buffer's (new) extent and rewrites the descriptors. The device
   // must be idle, and the G-buffer must already have been resized.
   void resize(const Context& ctx, const GBuffer& gbuffer);

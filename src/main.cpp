@@ -3,6 +3,7 @@
 #include "core/context.h"
 #include "core/mesh.h"
 #include "core/results.h"
+#include "network/network_test.h"
 #include "core/timestamps.h"
 #include "renderer/camera.h"
 #include "renderer/gbuffer.h"
@@ -32,6 +33,7 @@ constexpr uint32_t FRAMES_IN_FLIGHT = 2;
 constexpr VkExtent2D DATASET_EXTENT{800, 800};
 constexpr VkExtent2D TIMING_EXTENT{1920, 1080};
 constexpr const char* MESH_PATH = "data/lego/mesh.ply";
+constexpr const char* NETWORK_PATH = "data/lego/network.json";  // tools/export_weights.py
 constexpr const char* POSES_PATH = "data/nerf_synthetic/lego/transforms_test.json";
 
 struct Frame {
@@ -53,12 +55,13 @@ struct App {
   GBuffer gbuf;
   Shading shade;
   Tonemap tone;
+  Network network;  // path B's weights; stays empty if data/lego/network.json is missing
   Camera camera;
   TestPoses poses;
   int poseIdx = 0;
 
   // UI state
-  int path = PATH_DEBUG;  // path A / B are not implemented yet (needs baker / network.glsl)
+  int path = PATH_DEBUG;  // path A is not implemented yet (needs the baker); B needs data/lego/network.json
   int shDegree = 2;       // 0 (diffuse only), 1, 2: path A only
   int debugView = DEBUG_NORMAL;
   float exposure = 0.f;  // EV
@@ -114,6 +117,17 @@ struct App {
     loadScene();
     gbuf.init(ctx, ctx.swapchain.extent);
     shade.init(ctx, gbuf);
+    if (std::filesystem::exists(NETWORK_PATH)) {
+      try {
+        network.load(ctx, NETWORK_PATH);
+        shade.initPathB(ctx, network);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "path B unavailable: %s\n", e.what());
+      }
+    } else {
+      std::printf("%s not found: path B is off (python tools/export_weights.py data/lego/model.ingp)\n",
+                  NETWORK_PATH);
+    }
     tone.init(ctx, ctx.swapchain.image_format);
     tone.setSource(ctx, shade.output.view);
     createSizeDependent();
@@ -281,10 +295,12 @@ struct App {
     ImGui::Text("validation messages: %u", ctx.validationMessages);
 
     ImGui::SeparatorText("shading");
-    // Path A needs the baked SH textures (baker, #4), path B needs network.glsl (#3).
+    // Path A needs the baked SH textures (baker, #4), path B needs data/lego/network.json.
     ImGui::BeginDisabled();
     ImGui::RadioButton("path A (SH)", &path, PATH_A);
+    ImGui::EndDisabled();
     ImGui::SameLine();
+    ImGui::BeginDisabled(!shade.hasPathB());
     ImGui::RadioButton("path B (network)", &path, PATH_B);
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -827,6 +843,7 @@ struct App {
     if (captureImg.image) destroyImage(ctx, captureImg);
     tone.destroy(ctx);
     shade.destroy(ctx);
+    network.destroy(ctx);
     gbuf.destroy(ctx);
     destroyMesh(ctx, mesh);
     for (VkSemaphore s : renderDone) vkDestroySemaphore(dev(), s, nullptr);
@@ -869,6 +886,21 @@ int main(int argc, char** argv) {
   const std::string mode = argc > 1 ? argv[1] : "";
   if (mode == "--mesh-info") return meshInfo(argc > 2 ? argv[2] : MESH_PATH);
 
+  // --test-network <network.json> <dir>: network.glsl on the fixture in <dir> (tools/check_network.py)
+  if (mode == "--test-network") {
+    if (argc < 4) {
+      std::fprintf(stderr, "usage: app --test-network <network.json> <dir>\n");
+      return 2;
+    }
+    Context ctx;
+    ctx.init(64, 64, "network_test");
+    const int rc = runNetworkTest(ctx, argv[2], argv[3]);
+    const uint32_t messages = ctx.validationMessages;
+    std::printf("validation messages: %u\n", messages);
+    ctx.destroy();
+    return rc != 0 || messages > 0 ? 1 : 0;
+  }
+
   // --capture-test-views <dir> [--path A|B|debug]    PNG of every test pose (#38)
   // --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]
   //                                                  per-pass GPU timings as JSON (#40)
@@ -877,14 +909,12 @@ int main(int argc, char** argv) {
   const bool bench = mode == "--benchmark";
   const std::string pathArg = option(argc, argv, "--path", "debug");
   if (capture || bench) {
-    if (pathArg == "A" || pathArg == "B") {
+    if (pathArg == "A") {
       std::fprintf(stderr,
-                   "--path %s is not implemented yet (needs the baker for A, network.glsl for B); "
-                   "use --path debug to exercise the pipeline\n",
-                   pathArg.c_str());
+                   "--path A is not implemented yet (needs the baker); use --path B or debug\n");
       return 2;
     }
-    if (pathArg != "debug") {
+    if (pathArg != "debug" && pathArg != "B") {
       std::fprintf(stderr, "--path must be A, B or debug\n");
       return 2;
     }
@@ -924,6 +954,15 @@ int main(int argc, char** argv) {
   app.init();
   if (capture || bench) {
     app.path = PATH_DEBUG;
+    if (pathArg == "B") {
+      if (!app.shade.hasPathB()) {
+        std::fprintf(stderr, "--path B needs %s (python tools/export_weights.py data/lego/model.ingp)\n",
+                     NETWORK_PATH);
+        app.destroy();
+        return 2;
+      }
+      app.path = PATH_B;
+    }
     if (capture) {
       app.captureTestViews(argv[2], pathArg.c_str());
     } else {

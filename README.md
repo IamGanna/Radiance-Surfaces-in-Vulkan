@@ -26,6 +26,18 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
 `data/nerf_synthetic/lego/transforms_test.json`, which are not in the repo):
 - `app --mesh-info [mesh.ply]` parses the mesh without a GPU and prints counts and bounding box;
   `python tools/check_mesh_load.py` prints the same numbers from NumPy.
+- Path B (the network run live at the rasterised surface point, no bake) needs the exported weights:
+  `python tools/export_weights.py data/lego/model.ingp` writes `data/lego/network.{bin,json}`.
+  `app --test-network <network.json> <dir>` runs `shaders/common/network.glsl` on a fixture and
+  `python tools/check_network.py compare ...` checks every stage against the NumPy reference:
+  ```
+  python tools/reference.py data/lego/network.json --generate data/lego/reference_10k.npz --trace
+  python tools/check_network.py prepare data/lego/network.json data/lego/reference_10k.npz network_out
+  build/Debug/app.exe --test-network data/lego/network.json network_out
+  python tools/check_network.py compare data/lego/network.json data/lego/reference_10k.npz network_out
+  ```
+  `check_results.py` on a `--path B` capture also prints its PSNR against the photos and against
+  INGP-RFL's own surface renders.
 - `app --check-silhouette <dir>` renders test poses 0/10/100 at 800x800 and dumps the G-buffer;
   `python tools/check_silhouette.py <dir>` reprojects the stored positions with the pose from
   `transforms_test.json` and computes the IoU of the coverage with the photos' alpha. It also
@@ -37,7 +49,8 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
 - `app --capture-test-views <dir> [--path A|B|debug]` renders every test pose at 800x800 through
   the real P6 pass and writes `<dir>/r_<i>.png` (the dataset's own names: pair with
   `test/r_<i>.png`) and `<dir>/capture_info.json`. 8-bit RGB, background black, sRGB-encoded for
-  paths A/B. `--path A` and `B` exit with an error until the baker / network exist; `debug` writes
+  paths A/B. `--path A` exits with an error until the baker exists; `--path B` needs
+  `data/lego/network.json` (below); `debug` writes
   the normal view and is what exercises the pipeline today.
 - `app --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]
   [--pose-cycles N] [--cool-to C] [--cool-timeout S]` runs with vsync off and writes per-pass GPU
@@ -95,8 +108,8 @@ thermal slowdown); if the median clock is far below the maximum, the timings are
 
 Controls: WASD move, Q/E down/up, Shift faster, hold the right mouse button to look. The ImGui
 window has:
-- shading: path (A and B are greyed out until the baker / network exist, so only "debug" works
-  now), SH degree 0 (diffuse only) / 1 / 2 (path A only), debug view;
+- shading: path (A is greyed out until the baker exists; B is enabled when
+  `data/lego/network.json` is there, "debug" always works), SH degree 0 (diffuse only) / 1 / 2 (path A only), debug view;
 - display (P6): exposure in EV, tonemap (clamp / Reinhard), render size (window / 800x800 /
   1920x1080). The debug data views (coverage, normal, position, uv) skip exposure, tonemap and
   the sRGB encode, because they are already colours; "hdr ramp" is radiance and goes through
