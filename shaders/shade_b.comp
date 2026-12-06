@@ -1,0 +1,44 @@
+#version 460
+#extension GL_EXT_control_flow_attributes : require  // [[unroll]] in network.glsl
+// texelFetch on a texture2D that has no sampler (the G-buffer is read exactly, unfiltered).
+#extension GL_EXT_samplerless_texture_functions : require
+// P5 shading, path B: one invocation per render pixel runs the trained network once at the surface
+// point the G-buffer found (no ray marching, no bake). Same inputs and output as shade.comp, plus
+// the network in descriptor set 1. Writes linear HDR (RGBA16F): rgb = radiance, a = coverage.
+// 16x16: the workgroup copies the 20 KB of MLP weights (packed fp16) to shared memory, so a bigger group shares
+// that copy between more pixels.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform texture2D gUv;    // unused here, kept so set 0 is shade.comp's layout
+layout(set = 0, binding = 1) uniform texture2D gPos;   // xyz world position, w = coverage
+layout(set = 0, binding = 2) uniform texture2D gNrm;   // unused here
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D outImage;
+
+#define NET_SET 1
+#include "network.glsl"
+
+// 32 bytes, mirrors P5Params in src/renderer/shading.h.
+layout(push_constant) uniform P5Push {
+  vec4 camPos;  // xyz = camera position, NeRF world
+  uint path;
+  uint shDegree;
+  uint debugView;
+  uint pad;
+} pc;
+
+void main() {
+  netInitShared();  // every invocation, before the bounds check below (it contains a barrier)
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 size = imageSize(outImage);
+  if (p.x >= size.x || p.y >= size.y) return;
+
+  vec4 pos = texelFetch(gPos, p, 0);
+  vec3 color = vec3(0.0);  // background is black, like INGP-RFL's evaluation
+  if (pos.w > 0.5) {
+    // The view ray goes from the camera through this pixel to the surface point (pinhole camera:
+    // the direction to the point is the pixel's ray direction). camera -> surface is the direction
+    // convention of network.glsl.
+    color = networkRadiance(pos.xyz, pos.xyz - pc.camPos.xyz);
+  }
+  imageStore(outImage, p, vec4(color, pos.w));
+}

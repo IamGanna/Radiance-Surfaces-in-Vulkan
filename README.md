@@ -51,7 +51,11 @@ build/Debug/app.exe          # Windows (multi-config generator)
 build/app                    # Linux
 ```
 
-<<<<<<< Updated upstream
+Release build: `cmake --build build --config Release`.
+
+Debug builds turn on the validation layers and synchronization validation. Messages go to
+stderr, and the ImGui window shows how many there were. The count must stay at 0.
+
 `app --smoke` runs 400 frames while resizing the window and switching vsync off, then prints
 per-pass GPU ms and the validation message count (non-zero exit if any messages).
 
@@ -59,6 +63,18 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
 `data/nerf_synthetic/lego/transforms_test.json`, which are not in the repo):
 - `app --mesh-info [mesh.ply]` parses the mesh without a GPU and prints counts and bounding box;
   `python tools/check_mesh_load.py` prints the same numbers from NumPy.
+- Path B (the network run live at the rasterised surface point, no bake) needs the exported weights:
+  `python tools/export_weights.py data/lego/model.ingp` writes `data/lego/network.{bin,json}`.
+  `app --test-network <network.json> <dir>` runs `shaders/common/network.glsl` on a fixture and
+  `python tools/check_network.py compare ...` checks every stage against the NumPy reference:
+  ```
+  python tools/reference.py data/lego/network.json --generate data/lego/reference_10k.npz --trace
+  python tools/check_network.py prepare data/lego/network.json data/lego/reference_10k.npz network_out
+  build/Debug/app.exe --test-network data/lego/network.json network_out
+  python tools/check_network.py compare data/lego/network.json data/lego/reference_10k.npz network_out
+  ```
+  `check_results.py` on a `--path B` capture also prints its PSNR against the photos and against
+  INGP-RFL's own surface renders.
 - `app --check-silhouette <dir>` renders test poses 0/10/100 at 800x800 and dumps the G-buffer;
   `python tools/check_silhouette.py <dir>` reprojects the stored positions with the pose from
   `transforms_test.json` and computes the IoU of the coverage with the photos' alpha. It also
@@ -70,7 +86,8 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
 - `app --capture-test-views <dir> [--path A|B|debug]` renders every test pose at 800x800 through
   the real P6 pass and writes `<dir>/r_<i>.png` (the dataset's own names: pair with
   `test/r_<i>.png`) and `<dir>/capture_info.json`. 8-bit RGB, background black, sRGB-encoded for
-  paths A/B. `--path A` and `B` exit with an error until the baker / network exist; `debug` writes
+  paths A/B. `--path A` exits with an error until the baker exists; `--path B` needs
+  `data/lego/network.json` (below); `debug` writes
   the normal view and is what exercises the pipeline today.
 - `app --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]
   [--pose-cycles N] [--cool-to C] [--cool-timeout S]` runs with vsync off and writes per-pass GPU
@@ -128,8 +145,8 @@ thermal slowdown); if the median clock is far below the maximum, the timings are
 
 Controls: WASD move, Q/E down/up, Shift faster, hold the right mouse button to look. The ImGui
 window has:
-- shading: path (A and B are greyed out until the baker / network exist, so only "debug" works
-  now), SH degree 0 (diffuse only) / 1 / 2 (path A only), debug view;
+- shading: path (A is greyed out until the baker exists; B is enabled when
+  `data/lego/network.json` is there, "debug" always works), SH degree 0 (diffuse only) / 1 / 2 (path A only), debug view;
 - display (P6): exposure in EV, tonemap (clamp / Reinhard), render size (window / 800x800 /
   1920x1080). The debug data views (coverage, normal, position, uv) skip exposure, tonemap and
   the sRGB encode, because they are already colours; "hdr ramp" is radiance and goes through
@@ -138,30 +155,6 @@ window has:
 
 P6 does the sRGB encode itself because the swapchain format is B8G8R8A8_UNORM (no automatic
 encode); the NumPy check above covers that formula.
-=======
-Release build: `cmake --build build --config Release`.
-
-Debug builds turn on the validation layers and synchronization validation. Messages go to
-stderr, and the ImGui window shows how many there were. The count must stay at 0.
-
-### Smoke test
-
-```
-app --smoke
-```
-
-It runs 400 frames while it resizes the window and turns vsync off. Then it prints the GPU time
-of each pass and the number of validation messages. It exits with an error if there were any
-messages.
-
-## Python tools
-
-```
-python -m venv .venv
-.venv/Scripts/activate       # Windows; on Linux: source .venv/bin/activate
-pip install -r tools/requirements.txt
-python tools/inspect_snapshot.py data/<scene>/<snapshot>.msgpack
-```
 
 ## Data
 
@@ -169,23 +162,9 @@ python tools/inspect_snapshot.py data/<scene>/<snapshot>.msgpack
 mesh, and later the baked textures. We use only NeRF Synthetic scenes. Do not commit INGP-RFL
 source code or trained snapshots.
 
-## Repo layout
-
-```
-src/core/       Vulkan context, frame loop, timestamps
-src/baker/      P1-P3 (planned)
-src/renderer/   P4-P6 (planned)
-src/network/    weight loading (planned)
-shaders/        GLSL shaders; shaders/common/ for shared code
-tools/          Python: snapshot tools, weight export, NumPy reference
-eval/           Python: metrics, ablations, plots (planned)
-docs/           PLAN.md, AI_USE_LOG.md
-```
-
 ## For the team
 
 - [CLAUDE.md](CLAUDE.md): project context and the course's hard rules.
 - [AGENTS.md](AGENTS.md): rules for AI agents (plan first, no commits, no new dependencies).
 - [docs/PLAN.md](docs/PLAN.md): the step-by-step plan.
 - [docs/AI_USE_LOG.md](docs/AI_USE_LOG.md): every AI-assisted task gets an entry here.
->>>>>>> Stashed changes
