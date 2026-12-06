@@ -37,6 +37,44 @@
 - Verified by script: SH hemisphere-projection bias from the review (constant radiance 1.0 comes
   back as 1.25 / 0.88 / 0.58 at view cos 1.0 / 0.5 / 0.1).
 
+## 2026-10-28 — Thanakrit local data and Python setup
+- Assisted (Codex): extracted the shared lego_ingp_rfl.zip into ignored data/lego/;
+  created an ignored Python 3.13 virtual environment and installed tools/requirements.txt.
+- Verified locally: inspect_snapshot.py succeeds on model.ingp (gzip msgpack,
+  11,692,032 parameters); saved its output to data/lego/snapshot_inspection.txt.
+  The archive includes mesh.ply, base.json, 400 baseline PNGs and 3 NPZ files.
+  Git ignores both data/ and .venv/.
+- Remaining: implement export_weights.py and reference.py, verify the weight layout against
+  the matching INGP-RFL/tiny-cuda-nn source, and validate numerical output. This setup does
+  not install INGP-RFL/pyngp or establish numerical correctness of network inference.
+
+## 2026-10-28 — Thanakrit: weight export, NumPy reference, image fallback
+- Generated (Codex): tools/export_weights.py, tools/reference.py,
+  tools/validate_reference.py, tools/test_network_tools.py, docs/network_format.md;
+  imageio/pillow dependencies. Fixed inspector compression detection for a one-byte input.
+- Inspected public INGP-RFL d5054d5916f3fd9bb75199e5e28bff40972fc9e5 and its
+  tiny-cuda-nn submodule 833aa0bb38a1a53bd54a19b5ab42cf330568e691, cloned only
+  into ignored data/upstream/. The original training revision is still unknown.
+- Verified real Lego snapshot: all 11,692,032 fp16 parameters accounted for exactly:
+  10,240 MLP weights followed by 11,681,792 hash-grid features; exported 46,768,128
+  bytes of float32 weights and documented offsets/digests/configuration in JSON.
+  Generated deterministic 10k NeRF-world points/directions and traced NumPy outputs.
+- Verification: 14 contract tests pass (analytic MLP/interpolation/SH cases,
+  uint32 hash behavior, export roundtrip, corruption rejection, coordinate transforms,
+  z-buffer visibility and oracle validation); pip check and git diff --check pass.
+- CPU image fallback: downloaded only test transforms and views 104/105 from the
+  NeRF Synthetic mirror linked in docs/network_format.md (with local attribution).
+  Full 800x800 mesh-surface renders: PSNR vs black-background GT 30.80/30.52 dB;
+  MAE vs supplied native INGP surface images 0.003081/0.003132 (all RGB pixels).
+  These include mesh/visibility/sampling differences and are not per-point errors.
+- Color-space finding: inspected upstream defaults to sRGB network training, whereas
+  the renderer draft assumes linear network RGB. Reference exposes both rgb and
+  rgb_linear; export records an explicit color-space assumption (override via CLI).
+- Human to verify: confirm original training revision and linear_colors setting;
+  obtain native INGP/tiny-cuda-nn output on the same 10k fixtures for pointwise MAE.
+  No pyngp build is available locally; image fallback is not proof of <=1e-3 MAE.
+  No GPU implementation, build, or Vulkan validation run is part of this Python task.
+
 ## 2026-10-31 — #1 (Pattharakorn): skeleton check on RTX 3070 (#10, #12)
 - Generated (Claude Code): nothing in the repo; ran the build/smoke test and drafted the #10/#12
   issue comments.
@@ -167,3 +205,12 @@
   the 2.1 / 2.8 / 3.9 ms of earlier runs on a throttled GPU (91-94 C): the earlier spread was
   thermal, not noise of the code. These are the debug-view pipeline (P4 + trivial P5), not path A / B.
 - NOT checked: an AMD or Intel GPU (clock sampling is NVIDIA only), Linux, path A / B timings.
+
+## 2026-12-06 — Thanakrit, cross-PC handoff
+- Codex integrated the October Python tools with main at 1ced6b0, keeping both
+  teams' log entries and a single imageio dependency plus Pillow.
+- Clarification to the Dec 4 timing entry. A linear render buffer alone does
+  not establish the raw network RGB space. In the inspected INGP-RFL revision,
+  src/testbed_nerf.cu (around line 2288) converts sRGB to linear before
+  accumulation when training.linear_colors is false. Use rgb_linear for a
+  linear P5 output. Confirm the training setting before final evaluation.

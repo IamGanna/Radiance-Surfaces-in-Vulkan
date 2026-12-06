@@ -20,7 +20,7 @@ def decompress(data: bytes) -> tuple[bytes, str]:
     if data[:4] == b"\x28\xb5\x2f\xfd":
         import zstandard
         return zstandard.ZstdDecompressor().decompressobj().decompress(data), "zstd"
-    if data[:1] == b"\x78" and data[1] in (0x01, 0x5E, 0x9C, 0xDA):
+    if len(data) >= 2 and data[:1] == b"\x78" and data[1] in (0x01, 0x5E, 0x9C, 0xDA):
         return zlib.decompress(data), "zlib"
     return data, "none"
 
