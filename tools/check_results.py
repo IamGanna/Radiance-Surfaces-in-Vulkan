@@ -63,6 +63,20 @@ def check_bench(path):
         assert s["count"] == j["frames"], f"{name}: {s['count']} samples for {j['frames']} frames"
         assert 0 < s["min_ms"] <= s["median_ms"] <= s["p95_ms"] <= s["max_ms"], f"{name}: {s}"
         assert s["min_ms"] <= s["mean_ms"] <= s["max_ms"], f"{name}: {s}"
+    ap = j.get("all_poses")
+    if ap:  # second block: frames cycling over every test pose
+        for name in PASSES:
+            s = ap["passes"][name]
+            assert s["count"] == ap["cycles"] * ap["poses"], f"all_poses {name}: {s['count']} samples"
+            assert 0 < s["min_ms"] <= s["median_ms"] <= s["p95_ms"] <= s["max_ms"], f"all_poses {name}: {s}"
+        print(f"all poses: {ap['cycles']} x {ap['poses']} frames, gpu total mean {ap['gpu_total']['mean_ms']:.3f} ms")
+    for block, st in (j.get("gpu_state") or {}).items():
+        if st is None:
+            continue
+        assert st["samples"] >= 1 and st["sm_clock_mhz"]["min"] <= st["sm_clock_mhz"]["max"], f"gpu_state {block}"
+        print(f"gpu during {block}: SM clock {st['sm_clock_mhz']['min']:.0f}-{st['sm_clock_mhz']['max']:.0f} MHz "
+              f"of {st['sm_clock_max_mhz']:.0f}, up to {st['temperature_c']['max']:.0f} C, "
+              f"throttle {st['throttle_reasons_seen']}")
     # gpu_total is the per-frame sum, so its mean is the sum of the passes' means
     mean_sum = sum(j["passes"][p]["mean_ms"] for p in PASSES)
     assert abs(j["gpu_total"]["mean_ms"] - mean_sum) < 1e-6 * max(mean_sum, 1), "gpu_total != sum"

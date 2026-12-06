@@ -39,10 +39,15 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
   `test/r_<i>.png`) and `<dir>/capture_info.json`. 8-bit RGB, background black, sRGB-encoded for
   paths A/B. `--path A` and `B` exit with an error until the baker / network exist; `debug` writes
   the normal view and is what exercises the pipeline today.
-- `app --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]` runs
-  with vsync off at a fixed camera (defaults: 1000 frames after 100 warm-up frames, 1920x1080,
-  pose 0) and writes per-pass GPU times (below). Use a **Release** build for numbers that go in the
-  report; a Debug run says so in the file.
+- `app --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]
+  [--pose-cycles N] [--cool-to C] [--cool-timeout S]` runs with vsync off and writes per-pass GPU
+  times (below): first `--frames` frames (default 1000, after 100 warm-up frames) on a fixed test
+  pose (default 0, 1920x1080), then `--pose-cycles` passes over all 200 test poses (default 5, 0 =
+  skip), the same two blocks as `tools/bench_ingp_rfl.py`. Before each block it waits until an
+  NVIDIA GPU is at most `--cool-to` C (default 70, 0 = do not wait; gives up after
+  `--cool-timeout` s) and, while it runs, samples the GPU's clock and temperature once a second
+  (`gpu_state`). Use a **Release** build for numbers that go in the report; a Debug run says so in
+  the file.
 - `python tools/check_results.py <capture_dir> <timings.json>` checks both outputs (PNG count,
   size and silhouette against the photo with the same index; JSON fields and statistics).
 
@@ -72,11 +77,21 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
                               "max_ms": 0, "p95_ms": 0 }, "P5 shading": {}, "P6 tonemap+ui": {} },
   "gpu_total": { "...": "same statistics, sum of the passes per frame" },
   "frame_wall_ms": { "...": "same statistics, CPU time between two frames" },
+  "all_poses": { "cycles": 5, "poses": 200, "passes": {}, "gpu_total": {}, "frame_wall_ms": {} },
+  "cool_to_c": 70.0,
+  "gpu_state": { "fixed_pose": { "samples": 2, "sm_clock_mhz": { "min": 1290, "median": 1620, "max": 1620 },
+                                 "sm_clock_max_mhz": 2100, "temperature_c": { "min": 58, "max": 61 },
+                                 "throttle_reasons_seen": "0x0000000000000005", "pstates": ["P0"] },
+                 "all_poses": {} },
   "notes": "..."
 }
 ```
 `gpu.driver_info` is the number in the "Our GPUs" table of CLAUDE.md. Times are GPU timestamps
-(`vkCmdWriteTimestamp2`); `p95_ms` is nearest-rank. P6 includes the ImGui overlay.
+(`vkCmdWriteTimestamp2`); `p95_ms` is nearest-rank. P6 includes the ImGui overlay. The top-level
+`passes` / `gpu_total` / `frame_wall_ms` are for the fixed pose; `all_poses` has the same three
+for the frames that cycle over every test pose. `gpu_state` exists for NVIDIA GPUs only (`null`
+values otherwise): throttle reasons are NVML's bit mask (`0x1` idle, `0x4` power cap, `0x20`
+thermal slowdown); if the median clock is far below the maximum, the timings are not usable.
 
 Controls: WASD move, Q/E down/up, Shift faster, hold the right mouse button to look. The ImGui
 window has:
