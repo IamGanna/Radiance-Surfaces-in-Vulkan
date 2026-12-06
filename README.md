@@ -1,24 +1,57 @@
 # Radiance Surfaces in Vulkan
 
-Real-time Vulkan renderer for scenes trained with Radiance Surfaces (INGP-RFL). See `CLAUDE.md`
-for the project plan 
+A real-time Vulkan renderer for scenes trained with Radiance Surfaces
+(Zhang et al., SIGGRAPH 2025, code: INGP-RFL). It draws the trained scene without ray marching.
 
+Term project for 2110479 Computer Graphics, Chulalongkorn University.
+
+## How it works
+
+We compare two ways to draw the same frame:
+
+- **Path A (baked):** store the view-dependent color in spherical-harmonics (SH) textures on the
+  mesh once, then read those textures for each pixel.
+- **Path B (live):** draw the mesh, then run the trained network (hash grid + small MLP) once
+  for each pixel. Nothing is baked.
+
+| Target | Goal |
+|---|---|
+| Path A frame time at 1080p | 8 ms or less |
+| Path B frame time at 1080p | 16.6 ms or less |
+| Speed vs INGP-RFL's ray-marched render | at least 10x faster |
+| Path A quality vs INGP-RFL | within 2 dB PSNR |
+
+The passes are named P1 to P6. `CLAUDE.md` describes each one.
+
+## Status
+
+Done so far:
+
+- Vulkan 1.3 skeleton: window, frame loop, GPU timestamps, ImGui, validation on in debug builds.
+- `tools/inspect_snapshot.py`: prints the structure of an INGP-RFL snapshot.
+- INGP-RFL lego baseline trained and measured (surface render PSNR 31.18 dB).
+
+Next: weight export and the NumPy reference network. See [docs/PLAN.md](docs/PLAN.md) for the
+full plan and issue [#7](https://github.com/IamGanna/Radiance-Surfaces-in-Vulkan/issues/7) for the task list.
 
 ## Requirements
-- Vulkan SDK 1.3+ (tested with 1.4.357.0); `VULKAN_SDK` set, `glslc` included
-- GPU and driver with Vulkan 1.3 (`dynamicRendering`, `synchronization2`)
-- CMake ≥ 3.24, a C++20 compiler (tested: MSVC / VS 2022 Build Tools on Windows 11)
-- Internet on first configure (dependencies come from FetchContent)
+
+- Vulkan SDK **1.4.357.0 or newer**, with `VULKAN_SDK` set and `glslc` included.
+  SDK 1.4.350 does not work: vk-bootstrap v1.4.357 fails to compile against its headers.
+- A GPU and driver with Vulkan 1.3 (`dynamicRendering`, `synchronization2`).
+- CMake 3.24 or newer and a C++20 compiler. Tested with MSVC (VS 2022 Build Tools) on Windows 11.
+- Internet on the first configure. CMake downloads the other libraries with FetchContent.
 
 ## Build and run
+
 ```
 cmake -B build
 cmake --build build
-build/Debug/app.exe          # Windows (multi-config); build/app on Linux
+build/Debug/app.exe          # Windows (multi-config generator)
+build/app                    # Linux
 ```
-Debug builds enable validation + synchronization validation; messages go to stderr and the
-count is shown in the ImGui window. Release: `cmake --build build --config Release`.
 
+<<<<<<< Updated upstream
 `app --smoke` runs 400 frames while resizing the window and switching vsync off, then prints
 per-pass GPU ms and the validation message count (non-zero exit if any messages).
 
@@ -105,3 +138,54 @@ window has:
 
 P6 does the sRGB encode itself because the swapchain format is B8G8R8A8_UNORM (no automatic
 encode); the NumPy check above covers that formula.
+=======
+Release build: `cmake --build build --config Release`.
+
+Debug builds turn on the validation layers and synchronization validation. Messages go to
+stderr, and the ImGui window shows how many there were. The count must stay at 0.
+
+### Smoke test
+
+```
+app --smoke
+```
+
+It runs 400 frames while it resizes the window and turns vsync off. Then it prints the GPU time
+of each pass and the number of validation messages. It exits with an error if there were any
+messages.
+
+## Python tools
+
+```
+python -m venv .venv
+.venv/Scripts/activate       # Windows; on Linux: source .venv/bin/activate
+pip install -r tools/requirements.txt
+python tools/inspect_snapshot.py data/<scene>/<snapshot>.msgpack
+```
+
+## Data
+
+`data/` is not in git. Put each scene in `data/<scene>/`: the INGP-RFL snapshot, the extracted
+mesh, and later the baked textures. We use only NeRF Synthetic scenes. Do not commit INGP-RFL
+source code or trained snapshots.
+
+## Repo layout
+
+```
+src/core/       Vulkan context, frame loop, timestamps
+src/baker/      P1-P3 (planned)
+src/renderer/   P4-P6 (planned)
+src/network/    weight loading (planned)
+shaders/        GLSL shaders; shaders/common/ for shared code
+tools/          Python: snapshot tools, weight export, NumPy reference
+eval/           Python: metrics, ablations, plots (planned)
+docs/           PLAN.md, AI_USE_LOG.md
+```
+
+## For the team
+
+- [CLAUDE.md](CLAUDE.md): project context and the course's hard rules.
+- [AGENTS.md](AGENTS.md): rules for AI agents (plan first, no commits, no new dependencies).
+- [docs/PLAN.md](docs/PLAN.md): the step-by-step plan.
+- [docs/AI_USE_LOG.md](docs/AI_USE_LOG.md): every AI-assisted task gets an entry here.
+>>>>>>> Stashed changes

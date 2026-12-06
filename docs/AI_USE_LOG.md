@@ -37,6 +37,7 @@
 - Verified by script: SH hemisphere-projection bias from the review (constant radiance 1.0 comes
   back as 1.25 / 0.88 / 0.58 at view cos 1.0 / 0.5 / 0.1).
 
+<<<<<<< Updated upstream
 ## 2026-10-28 — Thanakrit local data and Python setup
 - Assisted (Codex): extracted the shared lego_ingp_rfl.zip into ignored data/lego/;
   created an ignored Python 3.13 virtual environment and installed tools/requirements.txt.
@@ -214,3 +215,10 @@
   src/testbed_nerf.cu (around line 2288) converts sRGB to linear before
   accumulation when training.linear_colors is false. Use rgb_linear for a
   linear P5 output. Confirm the training setting before final evaluation.
+=======
+## 2026-11-29 — Project plan, AGENTS.md, README rewrite
+- Generated (Claude Code): review of PR #48; docs/PLAN.md (steps from issues #10–#47);
+  rewritten README.md; AGENTS.MD renamed to AGENTS.md and linked from CLAUDE.md (`@AGENTS.md`).
+- Human to verify: the suggested owner split in docs/PLAN.md; that INGP-RFL can re-export the
+  mesh at marching-cubes resolution 256.
+>>>>>>> Stashed changes

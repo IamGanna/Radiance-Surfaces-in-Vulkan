@@ -1,5 +1,8 @@
 # Radiance Surfaces in Vulkan — project context
 
+Agent rules (plan first, no git commits, no new dependencies): @AGENTS.md
+Step-by-step project plan: docs/PLAN.md
+
 ## What this is
 Term project for 2110479 Computer Graphics (Chulalongkorn), team of 3, 5 weeks.
 We take a scene trained with Radiance Surfaces (Zhang et al., SIGGRAPH 2025, code: INGP-RFL,
@@ -70,6 +73,8 @@ tools/          Python: export_weights.py, reference.py (NumPy network)
 eval/           Python: metrics, ablation runners, plots
 data/           (gitignored) snapshots, meshes, baked textures
 docs/AI_USE_LOG.md
+docs/PLAN.md    step-by-step project plan (mirrors the GitHub issues)
+AGENTS.md       rules for AI agents
 
 ## Working style
 - Small steps that build and run. After each change: build, run, check validation output.
