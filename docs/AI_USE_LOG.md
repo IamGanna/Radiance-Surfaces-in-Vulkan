@@ -239,7 +239,7 @@
 - Optimised the shader (same arithmetic, same results): weights read as vec4, vectors kept as vec4 arrays,
   the 64 hidden neurons of the layers that are used once are pushed straight into the next layer's
   accumulators instead of being stored, loops unrolled, and the 40 KB of MLP weights copied to shared
-  memory once per 16x16 workgroup (loader refuses a GPU with < 40960 B shared memory or < 256 invocations
+  memory once per 16x16 workgroup (first version; see Kantinun's fp16 change below: loader refused a GPU with < 40960 B shared memory or < 256 invocations
   per group). Stand-alone test, 2.07 M identical samples: 74 -> 50.7 (vec4, no stored layers) -> 29.2 ms
   (shared memory). check_network.py compare unchanged (RGB max abs 1.9e-5), same 28.84 dB PSNR, 0
   validation messages (Debug --test-network, 200-image capture, --smoke).
@@ -251,3 +251,18 @@
   and ~18-23x over all poses.
 - NOT checked: AMD / Intel GPU, Linux (the shared-memory size and workgroup limits are the likely trouble), fp16 (#23). Original issue #18's per-point comparison with a native oracle is still open (pyngp has no
   point query).
+
+## 2026-12-07 — Kantinun's fp16 shared-memory fix to path B, rerun on the RTX 3070 (Pattharakorn)
+- Kantinun pushed e97019b to PR #55: the MLP weights are kept in shared memory as packed fp16 (20 KB instead
+  of 40 KB, so they fit the AMD 860M's 32 KB), the loader asks for >= 20480 B, the --test-network readback has
+  a COPY -> HOST barrier, unused includes / a member were removed, NET_SET must be defined by the shader.
+- Reviewed (Claude Code) and rebuilt: fp16 is exact here (the snapshot's weights are fp16, network.bin only
+  widened them), `check_network.py compare` is identical to the fp32 version (RGB max abs 1.87e-5); Debug
+  --test-network, --smoke and the 200-image path B capture: 0 validation messages, PSNR unchanged (28.84 dB).
+- Timing on the RTX 3070 Laptop (driver 616.56, Release, 1920x1080, three runs, 69-76 C, clock 1425-1470 MHz):
+  fixed pose 0 total mean 5.45 / 5.41 / 5.79 ms (P5 4.12 / 4.10 / 4.43); all poses total mean 6.77 / 7.21 /
+  6.73 ms, median 6.68 / 6.61 / 6.47, p95 8.2 / 8.4 / 8.1; runs 2 and 3 have one slow frame each (68 / 27 ms).
+  The fp32 version measured 5.18-5.25 ms and medians 6.1-6.4 ms with the clock at 1545-1590 MHz and 65-70 C, so
+  fp16 is at most a few percent slower on this GPU, partly the lower clock of these runs; the gain is that it
+  runs on GPUs with less shared memory.
+- NOT checked: the AMD 860M itself (Kantinun's machine), Linux.
