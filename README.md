@@ -92,3 +92,8 @@ window has:
 
 P6 does the sRGB encode itself because the swapchain format is B8G8R8A8_UNORM (no automatic
 encode); the NumPy check above covers that formula.
+
+## Image evaluation
+
+See [eval/README.md](eval/README.md) for dependencies, dataset attribution, background
+handling and commands to compare PNG folders with PSNR, SSIM, AlexNet LPIPS and FLIP.

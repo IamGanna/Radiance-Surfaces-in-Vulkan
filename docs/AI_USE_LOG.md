@@ -211,3 +211,18 @@
   check each reported zero validation messages. check_results.py passed
   with worst silhouette IoU 0.9814. Debug timings are excluded from targets.
 - Human follow-up remains manual window interaction and teammate hardware checks.
+
+## 2026-12-06 — Thanakrit, image metrics (#41, #47)
+- Codex generated eval/metrics.py, its tests, dependencies and documentation.
+  Five tests passed, including analytic errors, real AlexNet/FLIP inference,
+  alpha, matching, missing views and rejection of debug captures.
+- Checked the 200 test images from the NeRF Synthetic mirror cited in
+  eval/README.md against the pose list. Alpha blending in linear light on
+  black gave 31.1775 dB surface and 31.9151 dB volume on the archived PNGs,
+  within 0.004 dB of the unquantized INGP summaries. Blending in sRGB gave
+  31.5728 and 32.2188 dB. Keep the latter mode for reproducing #18 only.
+- Full-set means (SSIM, AlexNet LPIPS, LDR-FLIP) for surface were
+  0.95765, 0.04297, 0.03700 and for volume 0.96164, 0.03519, 0.03666.
+  These are CPU scores of existing renders. No Vulkan path A/B result.
+- Human review remains the choice of comparison baseline for the report
+  and confirmation of the training RGB setting with the original trainer.

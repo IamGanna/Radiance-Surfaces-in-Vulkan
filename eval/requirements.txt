@@ -1,0 +1,8 @@
+numpy
+pillow
+scikit-image>=0.20
+lpips==0.1.4
+torch
+torchvision
+flip-evaluator==1.7
+matplotlib
