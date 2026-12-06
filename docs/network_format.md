@@ -185,3 +185,17 @@ and network numeric differences; it does not isolate forward-pass error. These
 two views are fallback evidence, not 200-view project results or proof of the
 1e-3 pointwise criterion. JSON explicitly records that pointwise accuracy remains
 unverified. Do not close that stricter validation milestone based on these images.
+
+## GPU implementation (path B and the baker)
+
+`shaders/common/network.glsl` is the one GLSL implementation (used by the baker's P2 and by path B's
+P5); `src/network/network.cpp` uploads `network.bin` into one float32 storage buffer plus a 256-byte
+uniform buffer (level sizes, matrix offsets, transforms) and refuses a `network.json` with another
+architecture. `network.glsl` reproduces `tools/reference.py` step by step, and
+`app --test-network` + `tools/check_network.py` compare every stage with it (10,000 samples on the
+RTX 3070 Laptop GPU: RGB max abs 1.9e-5, hash-grid encoding max abs 2.2e-4, both float32).
+
+The colour contract is confirmed, not assumed: pyngp reports `training.linear_colors = False`, and on
+test poses 0/10/100 the NumPy `rgb_linear` matches pyngp's own surface render (linear) at a mean
+absolute error of 0.007-0.009 over the pixels the mesh covers, while the unconverted `rgb` is off by
+about 0.2. `network.glsl` therefore returns linear colour (`networkRadiance`) and P6 encodes sRGB once.

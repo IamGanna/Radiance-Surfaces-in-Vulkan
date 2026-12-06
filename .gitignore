@@ -5,6 +5,7 @@ silhouette_out/
 tonemap_out/
 # output of --capture-test-views / --benchmark
 capture_out/
+network_out/
 timings.json
 bench_*.json
 ingp_*.json

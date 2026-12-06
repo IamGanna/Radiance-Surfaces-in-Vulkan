@@ -52,6 +52,28 @@ void Shading::init(const Context& ctx, const GBuffer& gb) {
   vkDestroyShaderModule(dev, comp, nullptr);
 }
 
+void Shading::initPathB(const Context& ctx, const Network& net) {
+  const VkDevice dev = ctx.device.device;
+  network = &net;
+  VkDescriptorSetLayout sets[2] = {setLayout, net.setLayout};
+  VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(P5Params)};
+  VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  plci.setLayoutCount = 2;
+  plci.pSetLayouts = sets;
+  plci.pushConstantRangeCount = 1;
+  plci.pPushConstantRanges = &pcr;
+  VK_CHECK(vkCreatePipelineLayout(dev, &plci, nullptr, &layoutB));
+  VkShaderModule comp = loadShader(dev, SHADER_DIR "shade_b.comp.spv");
+  VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+  cpci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+  cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+  cpci.stage.module = comp;
+  cpci.stage.pName = "main";
+  cpci.layout = layoutB;
+  VK_CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, nullptr, &pipelineB));
+  vkDestroyShaderModule(dev, comp, nullptr);
+}
+
 void Shading::writeDescriptors(const Context& ctx, const GBuffer& gbuffer) const {
   // The G-buffer is read in SHADER_READ_ONLY_OPTIMAL (P4 leaves it there); the output stays GENERAL.
   VkDescriptorImageInfo ii[4] = {
@@ -82,6 +104,10 @@ void Shading::resize(const Context& ctx, const GBuffer& gbuffer) {
 
 void Shading::destroy(const Context& ctx) {
   const VkDevice dev = ctx.device.device;
+  if (pipelineB) vkDestroyPipeline(dev, pipelineB, nullptr);
+  if (layoutB) vkDestroyPipelineLayout(dev, layoutB, nullptr);
+  pipelineB = VK_NULL_HANDLE;
+  layoutB = VK_NULL_HANDLE;
   vkDestroyPipeline(dev, pipeline, nullptr);
   vkDestroyPipelineLayout(dev, layout, nullptr);
   vkDestroyDescriptorPool(dev, pool, nullptr);
@@ -100,8 +126,19 @@ void Shading::record(VkCommandBuffer cmd, const P5Params& params) const {
   imageBarrier(cmd, output.image, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-  vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params), &params);
-  vkCmdDispatch(cmd, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+  if (params.path == PATH_B && hasPathB()) {
+    // The weights and the meta buffer were uploaded once and are never written again, so no
+    // barrier is needed for them (the upload waited for the queue to be idle).
+    const VkDescriptorSet sets[2] = {set, network->set};
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineB);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layoutB, 0, 2, sets, 0, nullptr);
+    vkCmdPushConstants(cmd, layoutB, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params), &params);
+  } else {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params), &params);
+  }
+  // shade_b.comp works in 16x16 groups (shared-memory weights), shade.comp in 8x8.
+  const uint32_t g = (params.path == PATH_B && hasPathB()) ? 16 : 8;
+  vkCmdDispatch(cmd, (extent.width + g - 1) / g, (extent.height + g - 1) / g, 1);
 }

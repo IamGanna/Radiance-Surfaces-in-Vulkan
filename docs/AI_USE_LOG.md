@@ -214,3 +214,40 @@
   src/testbed_nerf.cu (around line 2288) converts sRGB to linear before
   accumulation when training.linear_colors is false. Use rgb_linear for a
   linear P5 output. Confirm the training setting before final evaluation.
+
+## 2026-12-07 — #20, #21, #22 and path B of #34: network.glsl, loader, test pass, P5 path B (Pattharakorn)
+- Generated (Claude Code): shaders/common/network.glsl (hash grid, density MLP, direction SH, colour MLP,
+  one fp32 implementation), src/network/network.{h,cpp} (loads network.json + network.bin into a
+  storage buffer + 256-byte uniform buffer, refuses another architecture), shaders/network_test.comp +
+  src/network/network_test.cpp (`app --test-network`), tools/check_network.py (prepare / compare),
+  shaders/shade_b.comp + `Shading::initPathB` (P5 path B), `--path B` for capture and benchmark, UI radio
+  button, README / network_format.md text, check_results.py accepts path B and prints its PSNR.
+- Verified: `check_network.py compare` on the 10,000-sample fixture of tools/reference.py (same snapshot,
+  SHA-256 checked): RGB max abs 1.9e-5 (mean 4e-7), density MLP output 5.4e-4, hash grid encoding 2.2e-4,
+  direction SH 1e-6; Debug build, 0 validation / sync-validation messages in --test-network, the 200-image
+  capture, the benchmark and --smoke.
+- Verified independently of the NumPy code: pyngp (INGP-RFL's own build) reports training.linear_colors =
+  False; its surface render on poses 0/10/100 matches NumPy `rgb_linear` (mean abs error 0.007-0.009,
+  0.2 without the conversion; flipping the view direction raises it to 0.028).
+- Result (path B, 200 test poses, 800x800, 1 sample per pixel, mesh from the same snapshot): PSNR against
+  the photos 28.84 dB, INGP-RFL's surface renders 31.57 dB, so the gap is 2.74 dB (target: within 2 dB).
+  Poses 104/105 give 30.80/30.52 dB, the same as the NumPy-on-CPU fallback in PR #53. 38-62 % of the
+  squared error is at silhouettes (INGP-RFL averages 8 samples per pixel, we take one): anti-aliasing is
+  the obvious next step, not tried yet.
+- Speed, first version (scalar float loads, arrays of 64 floats per thread): fixed pose 0 P5 10.4-11.1 ms,
+  P5 mean over all poses 15.1 ms (cooled GPU, total 16.65 ms: at the limit of the 16.6 ms target).
+- Optimised the shader (same arithmetic, same results): weights read as vec4, vectors kept as vec4 arrays,
+  the 64 hidden neurons of the layers that are used once are pushed straight into the next layer's
+  accumulators instead of being stored, loops unrolled, and the 40 KB of MLP weights copied to shared
+  memory once per 16x16 workgroup (loader refuses a GPU with < 40960 B shared memory or < 256 invocations
+  per group). Stand-alone test, 2.07 M identical samples: 74 -> 50.7 (vec4, no stored layers) -> 29.2 ms
+  (shared memory). check_network.py compare unchanged (RGB max abs 1.9e-5), same 28.84 dB PSNR, 0
+  validation messages (Debug --test-network, 200-image capture, --smoke).
+- Timing after that (RTX 3070 Laptop, driver 616.56, Release, 1920x1080, GPU timestamps, 61-69 C, clock
+  1455-1590 MHz, power cap only): fixed pose 0 (1000 frames) P4 1.22 + P5 3.96 + P6 0.03 = 5.21 ms mean (p95
+  5.41); all poses (5 x 200 frames) P4 1.50 + P5 4.91 + P6 0.03 = 6.44 ms mean (median 6.38, p95 7.68, max
+  8.08). Three runs (cooled GPU, 65-70 C, clock 1545-1590 MHz): fixed pose 0 total mean 5.21 / 5.18 / 5.25 ms (1.4 % spread, P5 3.96 / 3.98 / 4.04); all poses total mean 6.44 / 6.68 / 6.97 ms, median 6.38 / 6.09 / 6.16, p95 7.7 / 7.4 / 7.6. Runs 2 and 3 each contain one frame of ~50 ms (max 52 / 51 ms) that lifts their means; the cause was not investigated, so report the median next to the mean. Against the INGP-RFL baseline (wall clock incl. the 3.7-7.5 ms
+  device->host copy, so not like for like): ~16-20x faster than its volume / surface renderers at pose 0
+  and ~18-23x over all poses.
+- NOT checked: AMD / Intel GPU, Linux (the shared-memory size and workgroup limits are the likely trouble), fp16 (#23). Original issue #18's per-point comparison with a native oracle is still open (pyngp has no
+  point query).
