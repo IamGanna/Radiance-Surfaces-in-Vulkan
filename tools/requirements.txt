@@ -2,3 +2,4 @@ numpy
 msgpack
 zstandard
 imageio
+pillow
