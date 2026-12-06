@@ -21,6 +21,8 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <chrono>
+#include <thread>
 
 constexpr uint32_t FRAMES_IN_FLIGHT = 2;
 // Render extents. By default the render extent follows the window (the G-buffer and the P5
@@ -648,51 +650,120 @@ struct App {
     std::ofstream(outDir + "/capture_info.json") << info.dump(2) << "\n";
   }
 
-  // --benchmark: fixed camera, `warmup` frames thrown away, then `frames` GPU timings per pass
-  // (vkCmdWriteTimestamp2, one measurement per recorded frame) summarised into a JSON file with
-  // vsync off. Meant for Release builds: a Debug run says so in the file and on stderr.
-  void benchmark(const std::string& jsonPath, int numFrames, int warmup, VkExtent2D extent, int pose,
-                 const char* pathName) {
-    ctx.vsync = false;  // timings are reported with vsync off
-    resized = true;     // makes drawFrame rebuild the swapchain with the new present mode
-    followWindow = false;
-    vkDeviceWaitIdle(dev());
-    setRenderExtent(extent);
-    appliedRenderSizeMode = renderSizeMode;  // the size is already applied: keep drawFrame from redoing it
-    snapToPose(pose);
+  // Options of --benchmark besides the output file.
+  struct BenchOptions {
+    int frames = 1000;      // timed frames on the fixed pose
+    int warmup = 100;       // frames thrown away before them
+    int poseCycles = 5;     // passes over all test poses for the second block (0 = skip it)
+    int pose = 0;           // the fixed pose
+    double coolToC = 70.0;  // wait for the GPU to be this cool before each block (0 = do not wait)
+    int coolTimeoutS = 300;
+    VkExtent2D extent{};
+  };
 
+  // Per-pass GPU times of one block of frames.
+  struct Samples {
     std::vector<std::string> order;
-    std::map<std::string, std::vector<double>> samples;
+    std::map<std::string, std::vector<double>> pass;
     std::vector<double> total, wall;
+  };
+
+  // Draws `count` frames and collects one measurement per frame that yields new timestamps.
+  // `poseOf(i)` is the test pose of frame i; the first `skip` frames are not collected.
+  template <class PoseFn>
+  Samples measure(int count, int skip, PoseFn poseOf) {
+    Samples s;
     uint64_t lastSerial = timer.resultsSerial();
     double t0 = glfwGetTime();
-    for (int i = 0; i < warmup + numFrames; ++i) {
+    for (int i = 0; i < count + skip; ++i) {
       glfwPollEvents();
+      snapToPose(poseOf(i));
       drawFrame();
       const double t1 = glfwGetTime();
       if (timer.resultsSerial() != lastSerial) {  // a new set of per-pass times is available
         lastSerial = timer.resultsSerial();
-        if (i >= warmup) {
+        if (i >= skip) {
           double sum = 0.0;
           for (const auto& [name, ms] : timer.results()) {
-            if (!samples.count(name)) order.push_back(name);
-            samples[name].push_back(ms);
+            if (!s.pass.count(name)) s.order.push_back(name);
+            s.pass[name].push_back(ms);
             sum += ms;
           }
-          total.push_back(sum);
+          s.total.push_back(sum);
         }
       }
-      if (i >= warmup) wall.push_back((t1 - t0) * 1e3);
+      if (i >= skip) s.wall.push_back((t1 - t0) * 1e3);
       t0 = t1;
     }
     vkDeviceWaitIdle(dev());
+    return s;
+  }
+
+  static nlohmann::json statsJson(const Samples& s) {
+    nlohmann::json passes = nlohmann::json::object();
+    for (const auto& name : s.order) passes[name] = toJson(computeStats(s.pass.at(name)));
+    return {{"passes", passes},
+            {"gpu_total", toJson(computeStats(s.total))},
+            {"frame_wall_ms", toJson(computeStats(s.wall))}};
+  }
+
+  // A laptop GPU at 90 C can run at a tenth of its clock, and then no timing means anything.
+  // Waits (window events keep being handled) until the temperature is at most `maxC`; where the
+  // temperature cannot be read (not an NVIDIA GPU, no nvidia-smi) it does nothing.
+  void waitForCool(double maxC, int timeoutS) {
+    if (maxC <= 0.0) return;
+    const double start = glfwGetTime();
+    while (true) {
+      const auto state = queryGpuState(ctx.gpu.properties.vendorID);
+      if (state.is_null() || !state["temperature_c"].is_number() || state["temperature_c"] <= maxC) return;
+      if (glfwGetTime() - start > timeoutS) {
+        std::fprintf(stderr, "warning: GPU still at %.0f C (wanted <= %.0f) after %d s, timing anyway\n",
+                     state["temperature_c"].get<double>(), maxC, timeoutS);
+        return;
+      }
+      glfwPollEvents();
+      std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+  }
+
+  // --benchmark: warm-up, then `frames` GPU timings per pass on a fixed test pose
+  // (vkCmdWriteTimestamp2, one measurement per recorded frame), then `poseCycles` passes over all
+  // test poses (the cost averaged over views, what the INGP-RFL baseline's `all_poses` measures).
+  // Summarised into a JSON file with vsync off, with the GPU's clock and temperature around each
+  // block. Meant for Release builds: a Debug run says so in the file and on stderr.
+  void benchmark(const std::string& jsonPath, const BenchOptions& opt, const char* pathName) {
+    ctx.vsync = false;  // timings are reported with vsync off
+    resized = true;     // makes drawFrame rebuild the swapchain with the new present mode
+    followWindow = false;
+    vkDeviceWaitIdle(dev());
+    setRenderExtent(opt.extent);
+    appliedRenderSizeMode = renderSizeMode;  // the size is already applied: keep drawFrame from redoing it
+
+    const uint32_t vendor = ctx.gpu.properties.vendorID;
+    const int nPoses = static_cast<int>(poses.cameraToWorld.size());
+    snapToPose(opt.pose);
+    const int fixedPose = poseIdx;  // after clamping to the available poses
+
+    waitForCool(opt.coolToC, opt.coolTimeoutS);
+    measure(opt.warmup, 0, [&](int) { return fixedPose; });  // swapchain rebuild, clocks ramping up
+    nlohmann::json state = nlohmann::json::object();
+    GpuSampler sampler;
+    sampler.start(vendor);  // clock / temperature while the block runs, not after it
+    const Samples fixed = measure(opt.frames, 0, [&](int) { return fixedPose; });
+    state["fixed_pose"] = sampler.stop();
+
+    Samples all;
+    if (opt.poseCycles > 0) {
+      waitForCool(opt.coolToC, opt.coolTimeoutS);
+      sampler.start(vendor);
+      all = measure(opt.poseCycles * nPoses, 0, [&](int i) { return i % nPoses; });
+      state["all_poses"] = sampler.stop();
+    }
 
     const GpuInfo gpu = queryGpuInfo(ctx);
     if (gpu.build != "Release")
       std::fprintf(stderr, "WARNING: %s build, validation layers on: do not report these numbers\n",
                    gpu.build.c_str());
-    nlohmann::json passes = nlohmann::json::object();
-    for (const auto& name : order) passes[name] = toJson(computeStats(samples[name]));
     const char* modes[] = {"IMMEDIATE", "MAILBOX", "FIFO", "FIFO_RELAXED"};
     const VkPresentModeKHR pm = ctx.swapchain.present_mode;
     nlohmann::json out = {
@@ -704,22 +775,44 @@ struct App {
         {"window_extent", {ctx.swapchain.extent.width, ctx.swapchain.extent.height}},
         {"vsync", false},
         {"present_mode", pm < 4 ? modes[pm] : "other"},
-        {"pose", poseIdx},  // after clamping to the available poses
-        {"frames", numFrames},
-        {"warmup_frames", warmup},
+        {"pose", fixedPose},
+        {"frames", opt.frames},
+        {"warmup_frames", opt.warmup},
         {"gpu", toJson(gpu)},
-        {"passes", passes},
-        {"gpu_total", toJson(computeStats(total))},
-        {"frame_wall_ms", toJson(computeStats(wall))},
-        {"notes", "pass times are GPU timestamps; P6 includes the ImGui overlay; gpu_total is "
-                  "the sum of the passes, frame_wall_ms is CPU time between two frames"}};
+        {"gpu_state", state},
+        {"cool_to_c", opt.coolToC},
+        {"notes", "pass times are GPU timestamps; P6 includes the ImGui overlay; gpu_total is the "
+                  "sum of the passes, frame_wall_ms is CPU time between two frames. `passes` etc. "
+                  "= fixed pose, `all_poses` = frames cycling over every test pose. gpu_state: "
+                  "summary of the SM clock, temperature and throttle reasons sampled once a second "
+                  "during each block (NVIDIA GPUs only, null otherwise)."}};
+    out.update(statsJson(fixed));  // "passes", "gpu_total", "frame_wall_ms" of the fixed pose
+    if (opt.poseCycles > 0) {
+      out["all_poses"] = statsJson(all);
+      out["all_poses"]["cycles"] = opt.poseCycles;
+      out["all_poses"]["poses"] = nPoses;
+    }
     std::ofstream(jsonPath) << out.dump(2) << "\n";
-    std::printf("%s: %zu measurements per pass, %s, render %ux%u\n", jsonPath.c_str(), total.size(),
-                gpu.name.c_str(), gbuf.extent.width, gbuf.extent.height);
-    for (const auto& name : order) {
-      const SampleStats s = computeStats(samples[name]);
-      std::printf("  %-14s mean %7.3f  median %7.3f  p95 %7.3f ms\n", name.c_str(), s.mean,
-                  s.median, s.p95);
+
+    std::printf("%s: %s, render %ux%u, fixed pose %d (%zu measurements)\n", jsonPath.c_str(),
+                gpu.name.c_str(), gbuf.extent.width, gbuf.extent.height, fixedPose, fixed.total.size());
+    auto print = [](const char* title, const Samples& s) {
+      for (const auto& name : s.order) {
+        const SampleStats st = computeStats(s.pass.at(name));
+        std::printf("  %-8s %-14s mean %7.3f  median %7.3f  p95 %7.3f ms\n", title, name.c_str(),
+                    st.mean, st.median, st.p95);
+      }
+    };
+    print("fixed", fixed);
+    if (opt.poseCycles > 0) print("all", all);
+    for (const auto& [key, s] : state.items()) {
+      if (s.is_null()) continue;
+      std::printf("  GPU during %-10s SM clock %.0f-%.0f MHz (median %.0f, max %.0f), up to %.0f C, "
+                  "throttle %s, %zu samples\n",
+                  key.c_str(), s["sm_clock_mhz"]["min"].get<double>(), s["sm_clock_mhz"]["max"].get<double>(),
+                  s["sm_clock_mhz"]["median"].get<double>(), s["sm_clock_max_mhz"].get<double>(),
+                  s["temperature_c"]["max"].get<double>(), s["throttle_reasons_seen"].get<std::string>().c_str(),
+                  s["samples"].get<size_t>());
     }
   }
 
@@ -800,22 +893,26 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  int frames = 1000, warmup = 100, pose = 0;
-  VkExtent2D renderSize = TIMING_EXTENT;
+  App::BenchOptions benchOpt;
   if (bench) {
-    frames = std::atoi(option(argc, argv, "--frames", "1000").c_str());
-    warmup = std::atoi(option(argc, argv, "--warmup", "100").c_str());
-    pose = std::atoi(option(argc, argv, "--pose", "0").c_str());
+    benchOpt.frames = std::atoi(option(argc, argv, "--frames", "1000").c_str());
+    benchOpt.warmup = std::atoi(option(argc, argv, "--warmup", "100").c_str());
+    benchOpt.pose = std::atoi(option(argc, argv, "--pose", "0").c_str());
+    benchOpt.poseCycles = std::atoi(option(argc, argv, "--pose-cycles", "5").c_str());
+    benchOpt.coolToC = std::atof(option(argc, argv, "--cool-to", "70").c_str());
+    benchOpt.coolTimeoutS = std::atoi(option(argc, argv, "--cool-timeout", "300").c_str());
     const std::string size = option(argc, argv, "--render-size", "1920x1080");
     const size_t x = size.find('x');
     const unsigned long w = x == std::string::npos ? 0 : std::strtoul(size.c_str(), nullptr, 10);
     const unsigned long h = x == std::string::npos ? 0 : std::strtoul(size.c_str() + x + 1, nullptr, 10);
-    if (w == 0 || h == 0 || w > 16384 || h > 16384 || frames < 1 || warmup < 0) {
+    if (w == 0 || h == 0 || w > 16384 || h > 16384 || benchOpt.frames < 1 || benchOpt.warmup < 0 ||
+        benchOpt.poseCycles < 0 || benchOpt.coolTimeoutS < 0) {
       std::fprintf(stderr, "usage: app --benchmark [out.json] [--frames N>=1] [--warmup N>=0] "
-                           "[--render-size WxH] [--pose I]\n");
+                           "[--render-size WxH] [--pose I] [--pose-cycles N>=0] "
+                           "[--cool-to C (0 = off)] [--cool-timeout S]\n");
       return 2;
     }
-    renderSize = {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+    benchOpt.extent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
   }
 
   // --smoke: run 400 frames, resizing the window, toggling vsync and snapping to test poses
@@ -831,7 +928,7 @@ int main(int argc, char** argv) {
       app.captureTestViews(argv[2], pathArg.c_str());
     } else {
       const std::string out = argc > 2 && argv[2][0] != '-' ? argv[2] : "timings.json";
-      app.benchmark(out, frames, warmup, renderSize, pose, pathArg.c_str());
+      app.benchmark(out, benchOpt, pathArg.c_str());
     }
     const uint32_t messages = app.ctx.validationMessages;
     std::printf("validation messages: %u\n", messages);

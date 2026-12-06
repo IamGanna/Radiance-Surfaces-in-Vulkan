@@ -167,8 +167,9 @@
 - Read from INGP-RFL's scripts/run.py (not guessed): its evaluation uses a black background,
   snaps to pixel centres, 8 spp, min transmittance 1e-4, converts the linear render with
   linear_to_srgb before PSNR. This settles two open items of the earlier entries: the black
-  background of our capture matches INGP-RFL's evaluation, and the network output is linear, so
-  encoding sRGB in P6 is right. Its own results on lego: PSNR 31.92 dB (volume), 31.18 dB (surface).
+  background of our capture matches INGP-RFL's evaluation, and the render buffer is linear, so
+  encoding sRGB in P6 is right. (Correction 2026-12-07: the network itself outputs sRGB-space RGB,
+  INGP-RFL converts it to linear per sample; P5 must output `rgb_linear`, see network_format.md.) Its own results on lego: PSNR 31.92 dB (volume), 31.18 dB (surface).
 - Verified by script: the timed setup first renders poses 0-2 (800x800, 8 spp) and compares with
   the PNGs INGP-RFL's own --test_transforms run saved: 74-77 dB (volume), 66-73 dB (surface); the
   script refuses to time below 40 dB.
@@ -187,6 +188,23 @@
   volume time and ~8.8x the all-poses mean. To be discussed with the team.
 - NOT checked: other GPUs, whether the app's benchmark should also cycle all test poses (it
   measures a fixed pose 0, like `passes` here), recording clocks inside the app's own JSON.
+
+## 2026-12-06 — benchmark over all test poses, GPU clock and temperature (Pattharakorn)
+- Generated (Claude Code): `app --benchmark` now times two blocks like tools/bench_ingp_rfl.py (a
+  fixed pose, then `--pose-cycles` passes over all 200 test poses, JSON key `all_poses`), waits for
+  an NVIDIA GPU to cool (`--cool-to`, `--cool-timeout`) and samples its SM clock, temperature and
+  throttle reasons once a second *during* each block on a thread (`GpuSampler`, via nvidia-smi;
+  null for other vendors). check_results.py and the README schema cover the new fields.
+- Verified: build Debug + Release without warnings from our code; check_results.py PASS (5 x 200
+  frames in `all_poses`, counts equal frames); 0 validation messages (Debug).
+- Found: a first version read the clock after the block and saw 525 MHz / P5 (GPU idle again),
+  which is not what the block ran at; hence the sampler during the block.
+- Result (RTX 3070 Laptop, driver 616.56, Release, 1920x1080, debug normal view, four runs on a
+  cool GPU, SM clock 1290-1800 of 2100 MHz, 61-67 C, throttle reasons 0x4 / 0x404 = power cap):
+  P4 fixed-pose mean 0.931-0.944 ms (1.4 % spread), P4 mean over all poses 1.30-1.35 ms. Compare
+  the 2.1 / 2.8 / 3.9 ms of earlier runs on a throttled GPU (91-94 C): the earlier spread was
+  thermal, not noise of the code. These are the debug-view pipeline (P4 + trivial P5), not path A / B.
+- NOT checked: an AMD or Intel GPU (clock sampling is NVIDIA only), Linux, path A / B timings.
 
 ## 2026-12-06 — Thanakrit, cross-PC handoff
 - Codex integrated the October Python tools with main at 1ced6b0, keeping both
