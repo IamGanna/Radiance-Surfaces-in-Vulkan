@@ -16,6 +16,41 @@ contains the 200 RGBA test images and transforms. NeRF Synthetic uses the
 [Lego model by Heinzelnisse](https://www.blendswap.com/blend/11490) under CC-BY-NC.
 Keep its README with the data. Keep datasets, weights and results in ignored `data/`.
 
+## Regenerate available results
+
+```powershell
+.\.venv\Scripts\python eval/run_all.py --debug-app build/Debug/app.exe
+.\.venv\Scripts\python eval/ablations.py
+```
+
+The first command checks all filenames against the pose list, scores both
+archived INGP-RFL modes, and writes per-view CSVs, `quality.csv` and
+`quality.png` under `data/evaluation/lego/`. The optional `--debug-app`
+also runs the existing Lego capture and benchmark commands, checks their
+outputs with `tools/check_results.py`, and generates `debug_passes.csv` and
+`debug_passes.png`. To regenerate the plots alone, run
+`python eval/plots.py data/evaluation/lego`. For additional archived scenes,
+omit the app and pass space-separated names to `--scenes`. Each needs
+`data/<scene>/ingp_rfl_test` and `data/nerf_synthetic/<scene>`.
+
+The second command writes a 24-row plan to `data/evaluation/ablation_plan.csv`.
+It covers every combination of atlas size, directions and precision in #43.
+Bake time, memory use and quality need a working baker and precision controls.
+
+### What remains for the report
+
+- Path A at SH degrees 0, 1 and 2 and Path B need working P5 shading and a
+  degree selector on the CLI. Debug views can verify pose alignment only.
+- Use the same 200 images, background and metric conventions for Path A.
+  The archived Lego README compares quality with surface rendering, giving
+  a provisional floor of 29.18 dB. If the team chooses volume as the quality
+  reference the floor becomes 29.92 dB. Confirm this choice before grading.
+- For timing, use repeated 1920×1080 Release measurements with vsync off,
+  identical pose, device and driver. Check the 8 ms and 16.6 ms budgets for
+  A and B respectively. Compare against the volume baseline for 10× speedup.
+  Keep INGP wall time (including readback) distinct from Vulkan GPU time.
+  Plot quality against time only when the matching radiance captures exist.
+
 ## Pairing and output
 
 By default the folders must have matching PNG names. Use `--kind nerf` for

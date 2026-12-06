@@ -226,3 +226,19 @@
   These are CPU scores of existing renders. No Vulkan path A/B result.
 - Human review remains the choice of comparison baseline for the report
   and confirmation of the training RGB setting with the original trainer.
+
+## 2026-12-06 — Thanakrit, baseline automation and evaluation plan (#42–44, #46, #47)
+- Codex generated run_all.py, plots.py, ablations.py and tests. The runner
+  checks the pose set and regenerates the two archived baselines. Both
+  200-row CSVs matched the standalone runs byte for byte. The optional
+  debug checks reuse the renderer CLI and tools/check_results.py. Debug
+  pass timings and per-view baseline quality use separate plots.
+- Nine evaluation tests and 14 network tests passed. Debug and Release
+  built. Release mesh-info reported 1,394,944 vertices and 2,724,070
+  triangles. Both A/B capture commands explicitly exited 2 as unavailable.
+- The 24 combinations of atlas size, directions and precision are a plan
+  only. The baker, precision control and path A/B captures are required
+  for measurements, ablation curves and a quality vs time comparison.
+- Human follow-up for #46 is to confirm whether the 2 dB limit uses surface
+  (29.18 dB floor) or volume (29.92 dB floor). No target has been marked
+  passed. A same-GPU native volume timing is still needed for speedup.
