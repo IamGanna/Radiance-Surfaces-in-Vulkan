@@ -4,7 +4,6 @@
 #include "network/network.h"
 
 #include <cstdio>
-#include <cstring>
 #include <fstream>
 #include <vector>
 
@@ -147,6 +146,13 @@ int runNetworkTest(Context& ctx, const std::string& networkJson, const std::stri
     vkCmdPipelineBarrier2(cmd, &dep);
     VkBufferCopy region{0, 0, outBytes};
     vkCmdCopyBuffer(cmd, outBuf.buffer, readback.buffer, 1, &region);
+    // The copy's writes must be made visible to the host read after the wait below; waiting for
+    // the queue alone does not do that (same barrier as hostReadBarrier in main.cpp).
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    vkCmdPipelineBarrier2(cmd, &dep);
     VK_CHECK(vkEndCommandBuffer(cmd));
     VkCommandBufferSubmitInfo si{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     si.commandBuffer = cmd;
@@ -154,7 +160,7 @@ int runNetworkTest(Context& ctx, const std::string& networkJson, const std::stri
     sub.commandBufferInfoCount = 1;
     sub.pCommandBufferInfos = &si;
     VK_CHECK(vkQueueSubmit2(ctx.queue, 1, &sub, VK_NULL_HANDLE));
-    // The wait makes the copy's writes available to the host reads below and to the next run.
+    // Wait for the GPU to finish this run before the host reads the result or records the next run.
     VK_CHECK(vkQueueWaitIdle(ctx.queue));
   }
   VK_CHECK(vmaInvalidateAllocation(ctx.allocator, readback.alloc, 0, VK_WHOLE_SIZE));

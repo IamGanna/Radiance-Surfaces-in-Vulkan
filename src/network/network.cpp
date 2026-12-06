@@ -2,8 +2,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cmath>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -27,12 +25,12 @@ uint32_t matrixOffset(const nlohmann::json& mlp, size_t layer, uint32_t rows, ui
 }  // namespace
 
 void Network::load(const Context& ctx, const std::string& jsonPath) {
-  // network.glsl keeps the MLP weights (40 KB) in shared memory and runs 256 threads per group; the
-  // Vulkan minimums are lower (16 KB, 128 invocations), so ask the device instead of assuming.
+  // network.glsl keeps the MLP weights (20 KB, packed fp16) in shared memory and runs 256 threads per
+  // group; the Vulkan minimums are lower (16 KB, 128 invocations), so ask the device instead of assuming.
   const auto& lim = ctx.gpu.properties.limits;
-  if (lim.maxComputeSharedMemorySize < 40960 || lim.maxComputeWorkGroupInvocations < 256)
+  if (lim.maxComputeSharedMemorySize < 20480 || lim.maxComputeWorkGroupInvocations < 256)
     throw std::runtime_error("this GPU has too little compute shared memory (" +
-                             std::to_string(lim.maxComputeSharedMemorySize) + " B, need 40960) or "
+                             std::to_string(lim.maxComputeSharedMemorySize) + " B, need 20480) or "
                              "too small workgroups (" + std::to_string(lim.maxComputeWorkGroupInvocations) + ", need 256)");
   const std::filesystem::path path(jsonPath);
   std::ifstream jf(path);
@@ -98,7 +96,6 @@ void Network::load(const Context& ctx, const std::string& jsonPath) {
   const std::string space = j.at("output").at("network_rgb_space").get<std::string>();
   require(space == "srgb" || space == "linear", "unknown network_rgb_space");
   m.flags = glm::uvec4(space == "srgb" ? 1u : 0u, 0, 0, 0);
-  host = m;
 
   // The binary is little-endian float32, which is what the GPU reads on every target platform.
   const auto binPath = path.parent_path() / j.at("binary").get<std::string>();

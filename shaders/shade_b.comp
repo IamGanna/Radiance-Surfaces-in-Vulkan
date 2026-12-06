@@ -5,7 +5,7 @@
 // P5 shading, path B: one invocation per render pixel runs the trained network once at the surface
 // point the G-buffer found (no ray marching, no bake). Same inputs and output as shade.comp, plus
 // the network in descriptor set 1. Writes linear HDR (RGBA16F): rgb = radiance, a = coverage.
-// 16x16: the workgroup copies the 40 KB of MLP weights to shared memory, so a bigger group shares
+// 16x16: the workgroup copies the 20 KB of MLP weights (packed fp16) to shared memory, so a bigger group shares
 // that copy between more pixels.
 layout(local_size_x = 16, local_size_y = 16) in;
 

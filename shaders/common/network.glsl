@@ -3,9 +3,9 @@
 // is documented in docs/network_format.md and checked against tools/reference.py (NumPy) by
 // `app --test-network` + tools/check_network.py.
 //
-// The including shader must enable GL_EXT_control_flow_attributes (for [[unroll]]) and may choose
-// the descriptor set: `#define NET_SET <n>` before the include (default 2: set 0 = frame, set 1 =
-// path A, set 2 = path B/network, see src/renderer/shading.h).
+// The including shader must enable GL_EXT_control_flow_attributes (for [[unroll]]) and must choose
+// the descriptor set with `#define NET_SET <n>` before the include (shade_b.comp and
+// network_test.comp both use set 1; without the define the shader does not compile).
 // Binding 0 = weights (float32 SSBO = network.bin, read as vec4), binding 1 = NetworkMeta (UBO).
 //
 // The architecture is fixed here (8 levels x 4 features, 32 -> 64 -> 16 density MLP, 32 -> 64 -> 64
@@ -16,9 +16,6 @@
 // stored: each neuron of a hidden layer is pushed straight into the next layer's accumulators, so
 // a thread keeps tens of registers instead of arrays of 64 floats that the compiler may place in
 // slow local memory. Loops that index those arrays are unrolled for the same reason.
-#ifndef NET_SET
-#define NET_SET 2
-#endif
 
 const uint NET_LEVELS = 8u;   // hash grid levels, each gives one vec4 of features
 
@@ -43,17 +40,25 @@ layout(set = NET_SET, binding = 1, std140) uniform NetMeta {
   uvec4 flags;          // x = 1: the network outputs sRGB-space colour (convert to linear)
 } netMeta;
 
-// The MLP weights (the first 10240 floats of the file = 2560 vec4, 40 KB) are copied into shared
+// The MLP weights (the first 10240 floats of the file = 2560 vec4) are copied into shared
 // memory once per workgroup: every thread reads the same weight at the same time, which shared
 // memory serves in one transaction instead of a global load per vec4. Every invocation of the
 // workgroup must call netInitShared() before anything else (it ends in a barrier, so it must not
 // come after an early `return`).
+// They are stored as packed fp16 (20 KB instead of 40 KB, so they fit GPUs with 32 KB of shared
+// memory such as the AMD 860M). This is exact: the snapshot's weights are fp16, network.bin only
+// widened them to float32.
 const uint NET_MLP_VEC4 = 2560u;
-shared vec4 netShared[NET_MLP_VEC4];
+shared uvec2 netShared[NET_MLP_VEC4];
 void netInitShared() {
   const uint n = gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z;
-  for (uint i = gl_LocalInvocationIndex; i < NET_MLP_VEC4; i += n) netShared[i] = netW[i];
+  for (uint i = gl_LocalInvocationIndex; i < NET_MLP_VEC4; i += n)
+    netShared[i] = uvec2(packHalf2x16(netW[i].xy), packHalf2x16(netW[i].zw));
   barrier();  // execution + shared-memory barrier: all copies done before any thread reads
+}
+// Four MLP weights (one vec4 of the file) from shared memory.
+vec4 netWeight(uint i) {
+  return vec4(unpackHalf2x16(netShared[i].x), unpackHalf2x16(netShared[i].y));
 }
 
 // Hash grid, 8 levels: enc[l] = the 4 interpolated features of level l. `pn` is the position
@@ -88,12 +93,12 @@ void netEncodePosition(vec3 pn, out vec4 enc[8]) {
 // Dot product of row `row4` (given in vec4 units) of a matrix with a vector of 8 / 16 vec4.
 float netDot8(uint row4, const vec4 v[8]) {
   float s = 0.0;
-  [[unroll]] for (uint k = 0u; k < 8u; ++k) s += dot(netShared[row4 + k], v[k]);
+  [[unroll]] for (uint k = 0u; k < 8u; ++k) s += dot(netWeight(row4 + k), v[k]);
   return s;
 }
 float netDot16(uint row4, const vec4 v[16]) {
   float s = 0.0;
-  [[unroll]] for (uint k = 0u; k < 16u; ++k) s += dot(netShared[row4 + k], v[k]);
+  [[unroll]] for (uint k = 0u; k < 16u; ++k) s += dot(netWeight(row4 + k), v[k]);
   return s;
 }
 
@@ -108,7 +113,7 @@ void netDensityMlp(const vec4 enc[8], out vec4 feat[4]) {
   for (uint q = 0u; q < 16u; ++q) {
     vec4 h;
     [[unroll]] for (uint j = 0u; j < 4u; ++j) h[j] = max(netDot8(w0 + (q * 4u + j) * 8u, enc), 0.0);
-    [[unroll]] for (uint r = 0u; r < 16u; ++r) f[r] += dot(netShared[w1 + r * 16u + q], h);
+    [[unroll]] for (uint r = 0u; r < 16u; ++r) f[r] += dot(netWeight(w1 + r * 16u + q), h);
   }
   [[unroll]] for (uint r = 0u; r < 4u; ++r) feat[r] = vec4(f[4u * r], f[4u * r + 1u], f[4u * r + 2u], f[4u * r + 3u]);
 }
@@ -148,7 +153,7 @@ vec3 netColorMlp(const vec4 feat[4], const vec4 sh[4]) {
   for (uint q = 0u; q < 16u; ++q) {
     vec4 h;
     [[unroll]] for (uint j = 0u; j < 4u; ++j) h[j] = max(netDot16(c1 + (q * 4u + j) * 16u, h0), 0.0);
-    [[unroll]] for (uint r = 0u; r < 3u; ++r) logits[r] += dot(netShared[c2 + r * 16u + q], h);
+    [[unroll]] for (uint r = 0u; r < 3u; ++r) logits[r] += dot(netWeight(c2 + r * 16u + q), h);
   }
   return logits;
 }

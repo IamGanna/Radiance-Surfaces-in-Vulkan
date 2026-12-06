@@ -30,7 +30,6 @@ struct Network {
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;  // binding 0 weights, binding 1 meta (compute)
   VkDescriptorPool pool = VK_NULL_HANDLE;
   VkDescriptorSet set = VK_NULL_HANDLE;
-  NetworkMeta host{};  // what was uploaded
 
   // Reads network.json and the binary next to it. Throws std::runtime_error if the file is not
   // the architecture network.glsl implements (it refuses rather than guesses), or is unreadable.
