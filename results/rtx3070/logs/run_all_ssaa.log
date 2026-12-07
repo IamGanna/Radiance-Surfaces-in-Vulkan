@@ -1,0 +1,65 @@
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --capture-test-views results\rtx3070\captures\A --path A --ssaa 2 --atlas 4096 --sh-degree 2 --dirs 64
+results\rtx3070\captures\A: path A, PSNR 29.48 dB, SSIM 0.9435 vs photos; vs INGP-RFL surface PSNR 30.51 dB, SSIM 0.9653 (INGP-RFL vs photos 31.57 dB)
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --benchmark results\rtx3070\bench_A.json --path A --ssaa 2 --atlas 4096 --sh-degree 2 --dirs 64
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --capture-test-views results\rtx3070\captures\A_noaa --path A --ssaa 1 --atlas 4096 --sh-degree 2 --dirs 64
+results\rtx3070\captures\A_noaa: path A, PSNR 28.12 dB, SSIM 0.9341 vs photos; vs INGP-RFL surface PSNR 28.65 dB, SSIM 0.9553 (INGP-RFL vs photos 31.57 dB)
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --benchmark results\rtx3070\bench_A_noaa.json --path A --ssaa 1 --atlas 4096 --sh-degree 2 --dirs 64
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --capture-test-views results\rtx3070\captures\B --path B --ssaa 1
+results\rtx3070\captures\B: path B, PSNR 28.84 dB, SSIM 0.9465 vs photos; vs INGP-RFL surface PSNR 29.45 dB, SSIM 0.9713 (INGP-RFL vs photos 31.57 dB)
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --benchmark results\rtx3070\bench_B.json --path B --ssaa 1
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --capture-test-views results\rtx3070\captures\A_sh_degree_0 --path A --ssaa 2 --atlas 4096 --sh-degree 0 --dirs 64
+results\rtx3070\captures\A_sh_degree_0: path A, PSNR 28.18 dB, SSIM 0.9240 vs photos; vs INGP-RFL surface PSNR 29.02 dB, SSIM 0.9446 (INGP-RFL vs photos 31.57 dB)
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --capture-test-views results\rtx3070\captures\A_sh_degree_1 --path A --ssaa 2 --atlas 4096 --sh-degree 1 --dirs 64
+results\rtx3070\captures\A_sh_degree_1: path A, PSNR 29.18 dB, SSIM 0.9389 vs photos; vs INGP-RFL surface PSNR 30.17 dB, SSIM 0.9605 (INGP-RFL vs photos 31.57 dB)
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --capture-test-views results\rtx3070\captures\A_directions_16 --path A --ssaa 2 --atlas 4096 --sh-degree 2 --dirs 16
+results\rtx3070\captures\A_directions_16: path A, PSNR 29.42 dB, SSIM 0.9419 vs photos; vs INGP-RFL surface PSNR 30.44 dB, SSIM 0.9635 (INGP-RFL vs photos 31.57 dB)
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --capture-test-views results\rtx3070\captures\A_directions_32 --path A --ssaa 2 --atlas 4096 --sh-degree 2 --dirs 32
+results\rtx3070\captures\A_directions_32: path A, PSNR 29.47 dB, SSIM 0.9432 vs photos; vs INGP-RFL surface PSNR 30.49 dB, SSIM 0.9649 (INGP-RFL vs photos 31.57 dB)
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --capture-test-views results\rtx3070\captures\A_directions_128 --path A --ssaa 2 --atlas 4096 --sh-degree 2 --dirs 128
+results\rtx3070\captures\A_directions_128: path A, PSNR 29.48 dB, SSIM 0.9436 vs photos; vs INGP-RFL surface PSNR 30.51 dB, SSIM 0.9654 (INGP-RFL vs photos 31.57 dB)
+> E:\Code\Project\Radiance-Surfaces-in-Vulkan\build\Release\app.exe --capture-test-views results\rtx3070\captures\A_atlas_2048 --path A --ssaa 2 --atlas 2048 --sh-degree 2 --dirs 64
+results\rtx3070\captures\A_atlas_2048: path A, PSNR 26.49 dB, SSIM 0.8868 vs photos; vs INGP-RFL surface PSNR 27.04 dB, SSIM 0.9007 (INGP-RFL vs photos 31.57 dB)
+# Results: NVIDIA GeForce RTX 3070 Laptop GPU, driver 616.56, Release build
+
+## Timing at 1920x1080 output, vsync off (mean ms, fixed pose 0)
+
+With NxN SSAA, P4 and P5 run at N times the size per axis (3840x2160 for 2x2) and P6 averages each NxN block before the tonemap.
+
+| Path | P4 gbuffer | P5 shading | P6 tonemap+ui | total | total, all 200 poses |
+|---|---|---|---|---|---|
+| path A, 2x2 SSAA | 3.078 | 0.461 | 0.060 | 3.599 | 3.495 |
+| path A, no AA | 1.480 | 0.147 | 0.030 | 1.657 | 1.801 |
+| path B, no AA | 1.470 | 4.223 | 0.030 | 5.723 | 7.870 |
+
+## Quality over the 200 test views at 800x800 (mean)
+
+| | PSNR vs photos | SSIM vs photos | PSNR vs INGP-RFL | SSIM vs INGP-RFL |
+|---|---|---|---|---|
+| path A, 2x2 SSAA | 29.48 | 0.9435 | 30.51 | 0.9653 |
+| path A, no AA | 28.12 | 0.9341 | 28.65 | 0.9553 |
+| path B, no AA | 28.84 | 0.9465 | 29.45 | 0.9713 |
+| INGP-RFL surface (8 spp) | 31.57 | 0.9607 | | |
+
+## Path A ablations (path A, 2x2 SSAA)
+
+| Setting | Value | PSNR vs photos | SSIM | P2 bake (ms) |
+|---|---|---|---|---|
+| sh_degree | 0 | 28.18 | 0.9240 | 2435 |
+| sh_degree | 1 | 29.18 | 0.9389 | 2427 |
+| sh_degree | 2 | 29.48 | 0.9435 | 2483 |
+| directions | 16 | 29.42 | 0.9419 | 617 |
+| directions | 32 | 29.47 | 0.9432 | 1229 |
+| directions | 64 | 29.48 | 0.9435 | 2483 |
+| directions | 128 | 29.48 | 0.9436 | 5006 |
+| atlas | 2048 | 26.49 | 0.8868 | 600 |
+| atlas | 4096 | 29.48 | 0.9435 | 2483 |
+
+## Targets
+
+| Target | Goal | Measured | Met |
+|---|---|---|---|
+| path A frame time (P4-P6) | <= 8 ms | 3.60 ms | yes |
+| path B frame time (P4-P6) | <= 16.6 ms | 5.72 ms | yes |
+| speed-up of path A vs INGP-RFL | >= 10x | 28.9x | yes |
+| path A PSNR vs photos | >= 29.18 dB | 29.48 dB | yes |
+

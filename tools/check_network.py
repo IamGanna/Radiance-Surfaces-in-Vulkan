@@ -9,6 +9,8 @@
 <dir>/gpu_out.bin (N x 72 float32, layout in shaders/network_test.comp), recomputes everything with
 NumPy from the same inputs, and fails if the final colour or any stage differs by more than the
 tolerance. Both sides are float32; what is left is the order of summation and fma contraction.
+It also fails if inputs.bin was not prepared from this NPZ, or if the NPZ's colours no longer match
+reference.py (a stale fixture).
 """
 import argparse
 import sys
@@ -59,9 +61,16 @@ def compare(args):
     if len(gpu) != len(p):
         print("FAIL: inputs.bin and gpu_out.bin disagree on the sample count")
         return 1
+    # inputs.bin must be the one `prepare` wrote from this NPZ, else the fixture check below compares
+    # different points (an old <dir> left over from another fixture).
+    if (len(p) != len(z["positions"])
+            or not np.array_equal(p[:, 0:3], z["positions"].astype(np.float32))
+            or not np.array_equal(p[:, 4:7], z["directions"].astype(np.float32))):
+        print("FAIL: inputs.bin was not prepared from this NPZ (run `prepare` again)")
+        return 1
     # The reference is evaluated again on exactly the inputs the GPU saw (not only read from the NPZ).
     ref = net.evaluate(p[:, 0:3], p[:, 4:7], trace=True)
-    ok = np.all(np.isfinite(gpu))
+    ok = bool(np.all(np.isfinite(gpu)))
     if not ok:
         print("FAIL: non-finite GPU output")
     print(f"{len(gpu)} samples, GPU vs NumPy (float32 both):")
@@ -73,9 +82,14 @@ def compare(args):
         ok &= bool(passed)
         print(f"  {name:20s} mean abs {err.mean():.2e}  max abs {err.max():.2e}  (limit {limit:.0e})  "
               f"{'ok' if passed else 'FAIL'}")
-    # The NPZ the user generated must match the recomputed reference too (guards a stale fixture).
-    drift = np.abs(ref["rgb"] - z["rgb"]).max()
-    print(f"  fixture vs recomputed NumPy: max abs {drift:.2e}")
+    # The NPZ must match the recomputed reference too: a fixture made by an older reference.py (or
+    # with other settings) fails here instead of passing unnoticed. Same inputs, same code, so only
+    # rounding is allowed.
+    drift = float(np.abs(ref["rgb"] - z["rgb"].reshape(ref["rgb"].shape)).max())
+    drift_ok = drift <= RGB_MAX_ABS
+    ok &= drift_ok
+    print(f"  {'fixture vs NumPy now':20s} max abs {drift:.2e}  (limit {RGB_MAX_ABS:.0e})  "
+          f"{'ok' if drift_ok else 'FAIL (stale fixture: regenerate it with reference.py --trace)'}")
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

@@ -1,13 +1,16 @@
 """One command for the whole evaluation (#42), the ablations (#43), the plots (#44) and the target
 check (#46). Run from the repository root after a Release build:
 
-    python eval/run_all.py [--app build/Release/app.exe] [--out results] [--quick] [--ingp-ms 104]
+    python eval/run_all.py [--app build/Release/app.exe] [--out results/<gpu>] [--quick] [--ingp-ms 104]
+                           [--ssaa-a 2]
 
 1. Bakes what is missing (`app --bake`; the bake log next to each file keeps its P1-P3 times).
-2. Captures the 200 test views with path A and path B and scores them (eval/metrics.py).
-3. Benchmarks both paths at 1920x1080, vsync off (`app --benchmark`).
+2. Captures the 200 test views with path A (2x2 SSAA, `--ssaa 2`), path A without anti-aliasing
+   and path B, and scores them (eval/metrics.py).
+3. Benchmarks the same three at 1920x1080 output, vsync off (`app --benchmark`).
 4. Ablations of path A, one setting at a time from the main setting (atlas 4096, SH degree 2,
-   64 directions): SH degree 0/1/2, P2 directions 16/32/64/128, atlas 2048/4096. Each is its own bake.
+   64 directions, same SSAA): SH degree 0/1/2, P2 directions 16/32/64/128, atlas 2048/4096. Each is
+   its own bake.
 5. Writes <out>/summary.json, <out>/summary.md and the plots <out>/timings.png, <out>/ablations.png.
 
 --ingp-ms is INGP-RFL's own frame time on the same GPU (tools/bench_ingp_rfl.py, NVIDIA only);
@@ -68,38 +71,58 @@ def bake(app, c):
     return {k: float(v) for k, v in re.findall(r"^(P[123] .*?)\s+([\d.]+) ms\s*$", log.read_text(), re.M)}
 
 
-def capture(app, path, c, out):
-    run([app, "--capture-test-views", str(out), "--path", path] + (bake_args(c) if path == "A" else []))
+def variants(ssaa_a):
+    """(key, path, ssaa) of every timed and scored run. "A" is path A as reported (with its
+    anti-aliasing); "A_noaa" is the same bake with one sample per pixel, to show what SSAA adds."""
+    v = [("A", "A", ssaa_a)]
+    if ssaa_a > 1:
+        v.append(("A_noaa", "A", 1))
+    return v + [("B", "B", 1)]
+
+
+def label(s, key):
+    n = s["ssaa"].get(key, 1)
+    name = {"A": "path A", "A_noaa": "path A", "B": "path B"}[key]
+    return f"{name}, {n}x{n} SSAA" if n > 1 else f"{name}, no AA"
+
+
+def capture(app, path, c, out, ssaa=1):
+    run([app, "--capture-test-views", str(out), "--path", path, "--ssaa", str(ssaa)] +
+        (bake_args(c) if path == "A" else []))
     return metrics.evaluate(out)["mean"]
 
 
-def bench(app, path, c, out, quick):
+def bench(app, path, c, out, quick, ssaa=1):
     extra = ["--frames", "200", "--warmup", "20", "--pose-cycles", "1"] if quick else []
-    run([app, "--benchmark", str(out), "--path", path] + (bake_args(c) if path == "A" else []) + extra)
+    run([app, "--benchmark", str(out), "--path", path, "--ssaa", str(ssaa)] +
+        (bake_args(c) if path == "A" else []) + extra)
     j = json.loads(Path(out).read_text())
     return {"gpu": j["gpu"]["name"], "driver": j["gpu"]["driver_info"], "build": j["gpu"]["build"],
+            "ssaa": j.get("ssaa", 1), "render_extent": j["render_extent"],
             "passes_ms": {p: j["passes"][p]["mean_ms"] for p in PASSES},
             "total_ms": j["gpu_total"]["mean_ms"],
             "total_all_poses_ms": j["all_poses"]["gpu_total"]["mean_ms"] if j.get("all_poses") else None}
 
 
 def plot_timings(summary, out):
-    fig, ax = plt.subplots(figsize=(7, 2.4))
-    paths = ["A", "B"]
-    left = [0.0, 0.0]
+    paths = [q for q in ("A_noaa", "A", "B") if q in summary["bench"]]
+    fig, ax = plt.subplots(figsize=(7, 1.2 + 0.6 * len(paths)))
+    rows = list(range(len(paths)))
+    left = [0.0] * len(paths)
     for k, p in enumerate(PASSES):
         w = [summary["bench"][q]["passes_ms"][p] for q in paths]
-        ax.barh(paths, w, left=left, color=SERIES[k], edgecolor="white", linewidth=2, height=0.5, label=p)
+        ax.barh(rows, w, left=left, color=SERIES[k], edgecolor="white", linewidth=2, height=0.5, label=p)
         left = [a + b for a, b in zip(left, w)]
-    for i, q in enumerate(paths):
+    for i in rows:
         ax.text(left[i] + 0.3, i, f"{left[i]:.2f} ms", va="center", color=INK, fontsize=9,
                 bbox={"facecolor": "white", "edgecolor": "none", "pad": 1}, zorder=3)
+    top = len(paths) - 0.55
     for name, key in (("path A target", "path_a_ms"), ("path B target", "path_b_ms")):
         ax.axvline(TARGETS[key], color=INK2, linestyle="--", linewidth=1)
-        ax.text(TARGETS[key], 1.45, name, color=INK2, fontsize=8, ha="center")
-    ax.set_xlabel("GPU time per frame, 1920x1080 (ms)", color=INK2)
-    ax.set_yticks([0, 1], ["path A (SH)", "path B (network)"])
-    ax.set_ylim(-0.5, 1.7)
+        ax.text(TARGETS[key], top, name, color=INK2, fontsize=8, ha="center")
+    ax.set_xlabel("GPU time per frame, 1920x1080 output (ms)", color=INK2)
+    ax.set_yticks(rows, [label(summary, q) for q in paths])
+    ax.set_ylim(-0.5, len(paths) - 0.3)
     ax.set_xlim(0, max(max(left), TARGETS["path_b_ms"]) * 1.25)
     ax.legend(loc="lower right", frameon=False, fontsize=8, ncol=3)
     style(ax, summary["bench"]["A"]["gpu"])
@@ -129,8 +152,8 @@ def plot_ablations(summary, out):
         ax.set_xlabel(titles[name], color=INK2)
         style(ax, None)
     axes[0].set_ylabel("path A PSNR vs photos (dB)", color=INK2)
-    fig.suptitle(f"Path A ablations, one setting changed at a time ({summary['bench']['A']['gpu']})",
-                 color=INK, fontsize=10)
+    fig.suptitle(f"Path A ablations ({label(summary, 'A')}), one setting changed at a time "
+                 f"({summary['bench']['A']['gpu']})", color=INK, fontsize=10)
     fig.tight_layout()
     fig.savefig(out, dpi=200)
     plt.close(fig)
@@ -149,26 +172,30 @@ def style(ax, title):
 
 
 def write_markdown(s, out):
-    a, b = s["bench"]["A"], s["bench"]["B"]
+    a = s["bench"]["A"]
+    keys = [q for q in ("A", "A_noaa", "B") if q in s["bench"]]
     lines = [f"# Results: {a['gpu']}, driver {a['driver']}, {a['build']} build", "",
-             "## Timing at 1920x1080, vsync off (mean ms, fixed pose 0)", "",
+             "## Timing at 1920x1080 output, vsync off (mean ms, fixed pose 0)", "",
+             "With NxN SSAA, P4 and P5 run at N times the size per axis (3840x2160 for 2x2) and P6 "
+             "averages each NxN block before the tonemap.", "",
              "| Path | " + " | ".join(PASSES) + " | total | total, all 200 poses |",
              "|---|" + "---|" * (len(PASSES) + 2)]
-    for q, r in (("A", a), ("B", b)):
+    for q in keys:
+        r = s["bench"][q]
         allp = f"{r['total_all_poses_ms']:.3f}" if r["total_all_poses_ms"] is not None else "-"
-        lines.append(f"| {q} | " + " | ".join(f"{r['passes_ms'][p]:.3f}" for p in PASSES) +
+        lines.append(f"| {label(s, q)} | " + " | ".join(f"{r['passes_ms'][p]:.3f}" for p in PASSES) +
                      f" | {r['total_ms']:.3f} | {allp} |")
-    lines += ["", "## Quality over the 200 test views (mean)", "",
+    lines += ["", "## Quality over the 200 test views at 800x800 (mean)", "",
               "| | PSNR vs photos | SSIM vs photos | PSNR vs INGP-RFL | SSIM vs INGP-RFL |", "|---|---|---|---|---|"]
-    for q in ("A", "B"):
+    for q in keys:
         m = s["quality"][q]
-        lines.append(f"| path {q} | {m['psnr_photo']:.2f} | {m['ssim_photo']:.4f} | "
+        lines.append(f"| {label(s, q)} | {m['psnr_photo']:.2f} | {m['ssim_photo']:.4f} | "
                      f"{m.get('psnr_ingp', float('nan')):.2f} | {m.get('ssim_ingp', float('nan')):.4f} |")
     m = s["quality"]["A"]
     if "ingp_psnr_photo" in m:
-        lines.append(f"| INGP-RFL surface | {m['ingp_psnr_photo']:.2f} | {m['ingp_ssim_photo']:.4f} | | |")
-    lines += ["", "## Path A ablations", "", "| Setting | Value | PSNR vs photos | SSIM | P2 bake (ms) |",
-              "|---|---|---|---|---|"]
+        lines.append(f"| INGP-RFL surface (8 spp) | {m['ingp_psnr_photo']:.2f} | {m['ingp_ssim_photo']:.4f} | | |")
+    lines += ["", f"## Path A ablations ({label(s, 'A')})", "",
+              "| Setting | Value | PSNR vs photos | SSIM | P2 bake (ms) |", "|---|---|---|---|---|"]
     for name, rows in s["ablations"].items():
         for r in rows:
             p2 = r["bake_ms"].get("P2 field + SH fit")
@@ -187,21 +214,26 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("results"))
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--ingp-ms", type=float, help="INGP-RFL frame time on this GPU, ms")
+    ap.add_argument("--ssaa-a", type=int, choices=(1, 2), default=2,
+                    help="path A supersampling per axis (default 2; 1 = off). Path B always runs at 1: "
+                         "2x2 would put it over its 16.6 ms budget")
     args = ap.parse_args()
     args.app = str(Path(args.app).resolve())  # Windows does not search a relative path with "/"
     caps = args.out / "captures"
     caps.mkdir(parents=True, exist_ok=True)
 
-    s = {"main_setting": MAIN, "bake_ms": bake(args.app, MAIN), "quality": {}, "bench": {}, "ablations": {}}
-    for q in ("A", "B"):
-        s["quality"][q] = capture(args.app, q, MAIN, caps / q)
-        s["bench"][q] = bench(args.app, q, MAIN, args.out / f"bench_{q}.json", args.quick)
+    s = {"main_setting": MAIN, "bake_ms": bake(args.app, MAIN), "ssaa": {}, "quality": {}, "bench": {},
+         "ablations": {}}
+    for key, path, ssaa in variants(args.ssaa_a):
+        s["ssaa"][key] = ssaa
+        s["quality"][key] = capture(args.app, path, MAIN, caps / key, ssaa)
+        s["bench"][key] = bench(args.app, path, MAIN, args.out / f"bench_{key}.json", args.quick, ssaa)
     for name, (key, values) in ABLATIONS.items():
         rows = []
         for v in values:
             c = dict(MAIN, **{key: v})
             ms = bake(args.app, c)
-            m = s["quality"]["A"] if c == MAIN else capture(args.app, "A", c, caps / f"A_{name}_{v}")
+            m = s["quality"]["A"] if c == MAIN else capture(args.app, "A", c, caps / f"A_{name}_{v}", args.ssaa_a)
             rows.append({"value": v, "bake_ms": ms, "psnr_photo": m["psnr_photo"], "ssim_photo": m["ssim_photo"]})
         s["ablations"][name] = rows
 

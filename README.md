@@ -25,14 +25,18 @@ The passes are named P1 to P6. `CLAUDE.md` describes each one.
 
 ## Status
 
-Done so far:
+Done (lego):
 
-- Vulkan 1.3 skeleton: window, frame loop, GPU timestamps, ImGui, validation on in debug builds.
-- `tools/inspect_snapshot.py`: prints the structure of an INGP-RFL snapshot.
-- INGP-RFL lego baseline trained and measured (surface render PSNR 31.18 dB).
+- INGP-RFL baseline trained and measured (surface render PSNR 31.18 dB, its own `run.py`).
+- Weight export (`tools/export_weights.py`) and the NumPy reference network (`tools/reference.py`).
+- Bake P1-P3 (`app --bake`) and path A; path B (`shaders/common/network.glsl`, checked stage by
+  stage against NumPy with `tools/check_network.py`).
+- Anti-aliasing for path A: 2x2 supersampling (`--ssaa 2`, UI "anti-aliasing").
+- Evaluation: `python eval/run_all.py --out results/<gpu>` bakes, captures, benchmarks and runs the
+  ablations. Results per GPU in [results/](results/README.md).
 
-Next: weight export and the NumPy reference network. See [docs/PLAN.md](docs/PLAN.md) for the
-full plan and issue [#7](https://github.com/IamGanna/Radiance-Surfaces-in-Vulkan/issues/7) for the task list.
+Open: results of the RTX 4070 SUPER, the 860M again with SSAA; report and slides.
+See [docs/PLAN.md](docs/PLAN.md) for the full plan.
 
 ## Requirements
 
@@ -86,11 +90,12 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
 - `app --capture-test-views <dir> [--path A|B|debug]` renders every test pose at 800x800 through
   the real P6 pass and writes `<dir>/r_<i>.png` (the dataset's own names: pair with
   `test/r_<i>.png`) and `<dir>/capture_info.json`. 8-bit RGB, background black, sRGB-encoded for
-  paths A/B. `--path A` exits with an error until the baker exists; `--path B` needs
-  `data/lego/network.json` (below); `debug` writes
-  the normal view and is what exercises the pipeline today.
+  paths A/B. `--path A` needs `data/lego/atlas.bin` and the SH textures from `app --bake`
+  (`--atlas`, `--sh-degree`, `--dirs` pick which bake); `--path B` needs `data/lego/network.json`
+  (above); `debug` writes the normal view. `--ssaa 2` renders P4 and P5 at 1600x1600 and P6
+  averages each 2x2 block in linear light before the tonemap (anti-aliasing; the PNGs stay 800x800).
 - `app --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]
-  [--pose-cycles N] [--cool-to C] [--cool-timeout S]` runs with vsync off and writes per-pass GPU
+  [--pose-cycles N] [--cool-to C] [--cool-timeout S] [--ssaa 1|2]` runs with vsync off and writes per-pass GPU
   times (below): first `--frames` frames (default 1000, after 100 warm-up frames) on a fixed test
   pose (default 0, 1920x1080), then `--pose-cycles` passes over all 200 test poses (default 5, 0 =
   skip), the same two blocks as `tools/bench_ingp_rfl.py`. Before each block it waits until an
@@ -117,7 +122,8 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
 ```json
 {
   "schema": 1, "scene": "lego", "path": "debug", "debug_view": 1,
-  "render_extent": [1920, 1080], "window_extent": [1280, 720],
+  "render_extent": [1920, 1080], "output_extent": [1920, 1080], "ssaa": 1,
+  "window_extent": [1280, 720],
   "vsync": false, "present_mode": "IMMEDIATE", "pose": 0,
   "frames": 1000, "warmup_frames": 100,
   "gpu": { "name": "NVIDIA GeForce RTX 3070 Laptop GPU", "driver_name": "NVIDIA",
@@ -137,7 +143,8 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
 }
 ```
 `gpu.driver_info` is the number in the "Our GPUs" table of CLAUDE.md. Times are GPU timestamps
-(`vkCmdWriteTimestamp2`); `p95_ms` is nearest-rank. P6 includes the ImGui overlay. The top-level
+(`vkCmdWriteTimestamp2`); `p95_ms` is nearest-rank. P6 includes the ImGui overlay. `render_extent`
+is what P4 and P5 process, `output_extent` what P6 produces (`render_extent` / `ssaa`). The top-level
 `passes` / `gpu_total` / `frame_wall_ms` are for the fixed pose; `all_poses` has the same three
 for the frames that cycle over every test pose. `gpu_state` exists for NVIDIA GPUs only (`null`
 values otherwise): throttle reasons are NVML's bit mask (`0x1` idle, `0x4` power cap, `0x20`
@@ -145,10 +152,11 @@ thermal slowdown); if the median clock is far below the maximum, the timings are
 
 Controls: WASD move, Q/E down/up, Shift faster, hold the right mouse button to look. The ImGui
 window has:
-- shading: path (A is greyed out until the baker exists; B is enabled when
+- shading: path (A is enabled when the bake in `data/lego/` is there; B is enabled when
   `data/lego/network.json` is there, "debug" always works), SH degree 0 (diffuse only) / 1 / 2 (path A only), debug view;
 - display (P6): exposure in EV, tonemap (clamp / Reinhard), render size (window / 800x800 /
-  1920x1080). The debug data views (coverage, normal, position, uv) skip exposure, tonemap and
+  1920x1080), anti-aliasing (off / 2x2 supersampling: P4 and P5 at twice the size per axis, P6's
+  bilinear tap at the shared corner of each 2x2 block averages it). The debug data views (coverage, normal, position, uv) skip exposure, tonemap and
   the sRGB encode, because they are already colours; "hdr ramp" is radiance and goes through
   them;
 - camera: test pose, fov.

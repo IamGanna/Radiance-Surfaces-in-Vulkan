@@ -1,0 +1,13 @@
+GPU: NVIDIA GeForce RTX 3070 Laptop GPU
+mesh: 1394944 vertices, 2724070 triangles, parsed in 670 ms
+test poses: 200, camera_angle_x 0.691111
+bench_k2.json: NVIDIA GeForce RTX 3070 Laptop GPU, render 1920x1080, fixed pose 0 (1000 measurements)
+  fixed    P4 gbuffer     mean   1.282  median   1.307  p95   1.338 ms
+  fixed    P5 shading     mean   4.099  median   4.077  p95   4.401 ms
+  fixed    P6 tonemap+ui  mean   0.028  median   0.028  p95   0.031 ms
+  all      P4 gbuffer     mean   1.629  median   1.489  p95   1.996 ms
+  all      P5 shading     mean   5.549  median   4.968  p95   6.597 ms
+  all      P6 tonemap+ui  mean   0.032  median   0.031  p95   0.035 ms
+  GPU during all_poses  SM clock 1350-1800 MHz (median 1470, max 2100), up to 73 C, throttle 0x0000000000000005, 7 samples
+  GPU during fixed_pose SM clock 1440-1485 MHz (median 1470, max 2100), up to 72 C, throttle 0x0000000000000004, 6 samples
+validation messages: 0
