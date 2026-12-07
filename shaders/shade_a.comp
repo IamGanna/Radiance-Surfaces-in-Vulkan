@@ -1,0 +1,54 @@
+#version 460
+#extension GL_EXT_control_flow_attributes : require  // [[unroll]]: constant indices into shTex[]
+// texelFetch on a texture2D that has no sampler (the G-buffer is read exactly, unfiltered).
+#extension GL_EXT_samplerless_texture_functions : require
+// P5 shading, path A: per pixel, the baked SH coefficients at the G-buffer's atlas UV (bilinear,
+// the seams are dilated by P3) evaluated in the direction of the camera. No network, no frame:
+// the SH are in world axes (shaders/common/sh.glsl). Same inputs and output as shade.comp, plus the
+// SH textures in set 1. Writes linear HDR (RGBA16F): rgb = radiance, a = coverage.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform texture2D gUv;
+layout(set = 0, binding = 1) uniform texture2D gPos;   // xyz world position, w = coverage
+layout(set = 0, binding = 2) uniform texture2D gNrm;   // unused here, kept so set 0 is shade.comp's layout
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D outImage;
+layout(set = 1, binding = 0) uniform sampler2D shTex[7];  // linear filter, clamp to edge
+
+#include "sh.glsl"
+
+// 32 bytes, mirrors P5Params in src/renderer/shading.h.
+layout(push_constant) uniform P5Push {
+  vec4 camPos;  // xyz = camera position, NeRF world
+  uint path;
+  uint shDegree;  // evaluate degrees 0..shDegree (lower than the bake's degree = truncated)
+  uint debugView;
+  uint pad;
+} pc;
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 size = imageSize(outImage);
+  if (p.x >= size.x || p.y >= size.y) return;
+
+  vec4 pos = texelFetch(gPos, p, 0);
+  vec3 color = vec3(0.0);  // background is black, like INGP-RFL's evaluation
+  if (pos.w > 0.5) {
+    const vec2 uv = texelFetch(gUv, p, 0).xy;
+    float c[28];
+    [[unroll]] for (uint t = 0u; t < SH_TEXTURES; ++t) {
+      const vec4 v = textureLod(shTex[t], uv, 0.0);
+      c[4u * t] = v.x;
+      c[4u * t + 1u] = v.y;
+      c[4u * t + 2u] = v.z;
+      c[4u * t + 3u] = v.w;
+    }
+    // The SH were fitted as functions of the outgoing direction, surface -> viewer (bake_sh.comp).
+    float y[9];
+    shBasis(normalize(pc.camPos.xyz - pos.xyz), y);
+    const uint used = (pc.shDegree + 1u) * (pc.shDegree + 1u);
+    [[unroll]] for (uint k = 0u; k < 9u; ++k)
+      if (k < used) color += y[k] * vec3(c[3u * k], c[3u * k + 1u], c[3u * k + 2u]);
+    color = max(color, vec3(0.0));  // a degree-2 fit can dip below 0 where the samples did not reach
+  }
+  imageStore(outImage, p, vec4(color, pos.w));
+}

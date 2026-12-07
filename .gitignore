@@ -9,6 +9,8 @@ network_out/
 timings.json
 bench_*.json
 ingp_*.json
+# eval/run_all.py: 200 PNGs per capture (summary.json/.md and the plots stay)
+results/captures/
 
 # editors / OS
 .vs/

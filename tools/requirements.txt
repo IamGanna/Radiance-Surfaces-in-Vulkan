@@ -3,3 +3,5 @@ msgpack
 zstandard
 imageio
 pillow
+scikit-image
+matplotlib

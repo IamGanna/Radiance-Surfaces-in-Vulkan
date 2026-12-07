@@ -25,7 +25,13 @@ FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git G
 FetchContent_Declare(json GIT_REPOSITORY https://github.com/nlohmann/json.git GIT_TAG v3.11.3 GIT_SHALLOW ON)
 # stb has no releases: pinned to a commit (header-only, MIT / public domain; only stb_image_write is used)
 FetchContent_Declare(stb GIT_REPOSITORY https://github.com/nothings/stb.git GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799)
-FetchContent_MakeAvailable(vk_bootstrap volk vma glfw glm imgui json stb)
+# xatlas has no releases: pinned to a commit (MIT). SOURCE_SUBDIR points at the source folder, which
+# has no CMakeLists, so it is only downloaded and we build its one .cpp ourselves (no samples).
+FetchContent_Declare(xatlas GIT_REPOSITORY https://github.com/jpcy/xatlas.git
+                     GIT_TAG f700c7790aaa030e794b52ba7791a05c085faf0c SOURCE_SUBDIR source/xatlas)
+FetchContent_MakeAvailable(vk_bootstrap volk vma glfw glm imgui json stb xatlas)
+add_library(xatlas STATIC ${xatlas_SOURCE_DIR}/source/xatlas/xatlas.cpp)
+target_include_directories(xatlas PUBLIC ${xatlas_SOURCE_DIR}/source/xatlas)
 
 # Dear ImGui ships no CMake; build the core + GLFW/Vulkan backends, loading Vulkan through volk.
 add_library(imgui STATIC
@@ -61,11 +67,13 @@ add_custom_target(shaders ALL DEPENDS ${SPIRV_FILES})
 add_executable(app src/main.cpp src/core/context.cpp src/core/timestamps.cpp src/core/mesh.cpp
                src/core/impl.cpp src/renderer/gbuffer.cpp src/renderer/shading.cpp
                src/renderer/camera.cpp src/renderer/tonemap.cpp src/core/results.cpp
-               src/network/network.cpp src/network/network_test.cpp)
+               src/network/network.cpp src/network/network_test.cpp src/baker/uv_atlas.cpp
+               src/baker/baker.cpp)
 target_include_directories(app PRIVATE src ${stb_SOURCE_DIR})
 target_compile_definitions(app PRIVATE SHADER_DIR="${SHADER_OUT}/" GLFW_INCLUDE_NONE)
 target_link_libraries(app PRIVATE vk-bootstrap::vk-bootstrap volk::volk_headers
-                      GPUOpen::VulkanMemoryAllocator glfw glm::glm imgui nlohmann_json::nlohmann_json)
+                      GPUOpen::VulkanMemoryAllocator glfw glm::glm imgui nlohmann_json::nlohmann_json
+                      xatlas)
 add_dependencies(app shaders)
 if(MSVC)
   target_compile_options(app PRIVATE /W4)

@@ -5,9 +5,11 @@
 
 #include <glm/glm.hpp>
 
-// P5 (compute). For now only the debug views of the G-buffer; path A (SH) and path B (network)
-// come later and will add descriptor sets 1 and 2 next to the frame set 0 used here. The push
-// constant already has the final layout, so they plug in without changing this interface.
+#include <string>
+
+// P5 (compute): debug views of the G-buffer (shade.comp), path A = baked SH (shade_a.comp, SH
+// textures in set 1), path B = the network (shade_b.comp, network in set 1). All share the frame
+// set 0 and one push-constant layout.
 enum Path : uint32_t { PATH_A = 0, PATH_B = 1, PATH_DEBUG = 2 };
 enum DebugView : uint32_t {
   DEBUG_COVERAGE = 0,
@@ -41,6 +43,14 @@ struct Shading {
   VkPipelineLayout layoutB = VK_NULL_HANDLE;
   VkPipeline pipelineB = VK_NULL_HANDLE;
   const Network* network = nullptr;  // owned by the caller, must outlive this object
+  // Path A: shade_a.comp with the baked SH textures in set 1. Only exists after initPathA().
+  Image shTex[7];
+  VkSampler shSampler = VK_NULL_HANDLE;
+  VkDescriptorSetLayout setLayoutA = VK_NULL_HANDLE;
+  VkDescriptorPool poolA = VK_NULL_HANDLE;
+  VkDescriptorSet setA = VK_NULL_HANDLE;
+  VkPipelineLayout layoutA = VK_NULL_HANDLE;
+  VkPipeline pipelineA = VK_NULL_HANDLE;
   VkExtent2D extent{};
 
   void writeDescriptors(const Context& ctx, const GBuffer& gbuffer) const;
@@ -50,6 +60,10 @@ struct Shading {
   // the network to bind in record().
   void initPathB(const Context& ctx, const Network& net);
   bool hasPathB() const { return pipelineB != VK_NULL_HANDLE; }
+  // Makes path A available: uploads the 7 SH textures of a bake file (format: src/baker/baker.h)
+  // and builds its pipeline. Returns false with `err` if the file is unreadable or not a bake.
+  bool initPathA(const Context& ctx, const std::string& bakeFile, std::string& err);
+  bool hasPathA() const { return pipelineA != VK_NULL_HANDLE; }
   // Recreates `output` at the G-buffer's (new) extent and rewrites the descriptors. The device
   // must be idle, and the G-buffer must already have been resized.
   void resize(const Context& ctx, const GBuffer& gbuffer);

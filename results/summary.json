@@ -1,0 +1,180 @@
+{
+ "main_setting": {
+  "atlas": 4096,
+  "degree": 2,
+  "dirs": 64
+ },
+ "bake_ms": {
+  "P1 uv raster": 10.18,
+  "P2 field + SH fit": 16026.98,
+  "P3 dilation": 61.29
+ },
+ "quality": {
+  "A": {
+   "psnr_photo": 28.11221247831458,
+   "ssim_photo": 0.9339394690227387,
+   "psnr_ingp": 28.64134289997175,
+   "ssim_ingp": 0.9551518240017884,
+   "ingp_psnr_photo": 31.572763230802337,
+   "ingp_ssim_photo": 0.960683715950373
+  },
+  "B": {
+   "psnr_photo": 28.83552671224787,
+   "ssim_photo": 0.9465359520015162,
+   "psnr_ingp": 29.447532038877984,
+   "ssim_ingp": 0.9713496638236582,
+   "ingp_psnr_photo": 31.572763230802337,
+   "ingp_ssim_photo": 0.960683715950373
+  }
+ },
+ "bench": {
+  "A": {
+   "gpu": "AMD Radeon(TM)  860M Graphics",
+   "driver": "25.20.24.03 (LLPC)",
+   "build": "Release",
+   "passes_ms": {
+    "P4 gbuffer": 5.368938800000002,
+    "P5 shading": 1.6949473199999987,
+    "P6 tonemap+ui": 0.3421219399999997
+   },
+   "total_ms": 7.406008059999988,
+   "total_all_poses_ms": 8.868508399999993
+  },
+  "B": {
+   "gpu": "AMD Radeon(TM)  860M Graphics",
+   "driver": "25.20.24.03 (LLPC)",
+   "build": "Release",
+   "passes_ms": {
+    "P4 gbuffer": 5.4181384799999925,
+    "P5 shading": 19.939436680000007,
+    "P6 tonemap+ui": 0.3878863199999998
+   },
+   "total_ms": 25.74546148,
+   "total_all_poses_ms": 32.34093132000001
+  }
+ },
+ "ablations": {
+  "sh_degree": [
+   {
+    "value": 0,
+    "bake_ms": {
+     "P1 uv raster": 11.15,
+     "P2 field + SH fit": 16070.96,
+     "P3 dilation": 59.02
+    },
+    "psnr_photo": 27.17461534093198,
+    "ssim_photo": 0.9148107123414042
+   },
+   {
+    "value": 1,
+    "bake_ms": {
+     "P1 uv raster": 10.73,
+     "P2 field + SH fit": 16055.06,
+     "P3 dilation": 68.0
+    },
+    "psnr_photo": 27.902006230791503,
+    "ssim_photo": 0.9293010490583723
+   },
+   {
+    "value": 2,
+    "bake_ms": {
+     "P1 uv raster": 10.18,
+     "P2 field + SH fit": 16026.98,
+     "P3 dilation": 61.29
+    },
+    "psnr_photo": 28.11221247831458,
+    "ssim_photo": 0.9339394690227387
+   }
+  ],
+  "directions": [
+   {
+    "value": 16,
+    "bake_ms": {
+     "P1 uv raster": 13.66,
+     "P2 field + SH fit": 4105.29,
+     "P3 dilation": 80.67
+    },
+    "psnr_photo": 28.05332973156451,
+    "ssim_photo": 0.9319091052018655
+   },
+   {
+    "value": 32,
+    "bake_ms": {
+     "P1 uv raster": 10.23,
+     "P2 field + SH fit": 8083.33,
+     "P3 dilation": 61.98
+    },
+    "psnr_photo": 28.099320499221378,
+    "ssim_photo": 0.9334725886583324
+   },
+   {
+    "value": 64,
+    "bake_ms": {
+     "P1 uv raster": 10.18,
+     "P2 field + SH fit": 16026.98,
+     "P3 dilation": 61.29
+    },
+    "psnr_photo": 28.11221247831458,
+    "ssim_photo": 0.9339394690227387
+   },
+   {
+    "value": 128,
+    "bake_ms": {
+     "P1 uv raster": 9.96,
+     "P2 field + SH fit": 32143.49,
+     "P3 dilation": 62.57
+    },
+    "psnr_photo": 28.112460906068318,
+    "ssim_photo": 0.933996765120003
+   }
+  ],
+  "atlas": [
+   {
+    "value": 2048,
+    "bake_ms": {
+     "P1 uv raster": 5.12,
+     "P2 field + SH fit": 3750.98,
+     "P3 dilation": 10.38
+    },
+    "psnr_photo": 24.421392909052447,
+    "ssim_photo": 0.862303202247713
+   },
+   {
+    "value": 4096,
+    "bake_ms": {
+     "P1 uv raster": 10.18,
+     "P2 field + SH fit": 16026.98,
+     "P3 dilation": 61.29
+    },
+    "psnr_photo": 28.11221247831458,
+    "ssim_photo": 0.9339394690227387
+   }
+  ]
+ },
+ "targets": [
+  {
+   "name": "path A frame time (P4-P6)",
+   "goal": "<= 8 ms",
+   "measured": "7.41 ms",
+   "met": true
+  },
+  {
+   "name": "path B frame time (P4-P6)",
+   "goal": "<= 16.6 ms",
+   "measured": "25.75 ms",
+   "met": false
+  },
+  {
+   "name": "speed-up of path A vs INGP-RFL",
+   "goal": ">= 10x",
+   "measured": "needs --ingp-ms (same GPU)",
+   "met": null
+  },
+  {
+   "name": "path A PSNR vs photos",
+   "goal": ">= 29.18 dB",
+   "measured": "28.11 dB",
+   "met": false
+  }
+ ]
+}

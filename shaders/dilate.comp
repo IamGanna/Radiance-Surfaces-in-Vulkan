@@ -1,0 +1,51 @@
+#version 460
+#extension GL_EXT_control_flow_attributes : require  // [[unroll]]: constant indices into shImg[]
+#extension GL_EXT_samplerless_texture_functions : require
+// P3 seam dilation. Path A samples the SH textures bilinearly, so at a chart's edge it also reads
+// texels just outside the chart, which P1 did not cover. Each such texel within `radius` of a chart
+// copies the SH of the nearest texel P2 baked. It runs in place without a race: it reads only
+// texels P1 covered and writes only texels P1 did not cover, and posTex (not written here) says
+// which is which.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform texture2D posTex;  // w = 1: covered by P1, baked by P2
+layout(set = 0, binding = 1) uniform texture2D nrmTex;  // unused, set 0 is bake_sh.comp's layout
+layout(set = 0, binding = 2, rgba16f) uniform image2D shImg[7];
+
+#include "sh.glsl"
+
+// 16 bytes, mirrors BakePush in src/baker/baker.cpp.
+layout(push_constant) uniform Push {
+  uint rowOffset;  // P2 only
+  uint dirs;       // P2 only
+  uint degree;     // P2 only
+  uint radius;
+} pc;
+
+void main() {
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  const ivec2 size = imageSize(shImg[0]);
+  if (p.x >= size.x || p.y >= size.y) return;
+  if (texelFetch(posTex, p, 0).w > 0.5) return;  // baked by P2
+
+  const int r = int(pc.radius);
+  int best = r * r + 1;  // squared distance; only texels within the radius count
+  ivec2 src = ivec2(-1);
+  for (int dy = -r; dy <= r; ++dy) {
+    for (int dx = -r; dx <= r; ++dx) {
+      const ivec2 q = p + ivec2(dx, dy);
+      const int d2 = dx * dx + dy * dy;
+      if (d2 < best && all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, size)) &&
+          texelFetch(posTex, q, 0).w > 0.5) {
+        best = d2;
+        src = q;
+      }
+    }
+  }
+  if (src.x < 0) return;  // far from every chart: stays 0
+  [[unroll]] for (uint t = 0u; t < SH_TEXTURES; ++t) {
+    vec4 v = imageLoad(shImg[t], src);
+    if (t == SH_TEXTURES - 1u) v.w = 0.5;  // coverage: filled by dilation
+    imageStore(shImg[t], p, v);
+  }
+}
