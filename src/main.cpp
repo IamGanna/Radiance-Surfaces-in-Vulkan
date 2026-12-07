@@ -72,6 +72,13 @@ struct App {
   int tonemapMode = TONEMAP_CLAMP;
   int renderSizeMode = 0;         // 0 window, 1 dataset 800x800, 2 timing 1920x1080
   int appliedRenderSizeMode = 0;  // the mode the current render extent was made for
+  // Anti-aliasing by supersampling: P4 and P5 run at `ssaa` times the output size in each axis and
+  // P6 averages each ssaa x ssaa block in linear light, before exposure and tonemap. Only 1 (off)
+  // and 2: at exactly 2x, P6's one bilinear tap per output pixel lands on the corner the four
+  // samples share, so the sampler weights them 1/4 each (an exact box filter, no shader change).
+  uint32_t ssaa = 1;
+  uint32_t appliedSsaa = 1;  // the factor the current render extent was made for
+  VkExtent2D outExtent{};    // what P6 writes (window area, capture image); render = ssaa x this
 
   // Evaluation captures (--check-silhouette, --check-tonemap): the P6 pass is repeated into an
   // offscreen 8-bit image, so what is read back is exactly what the shader displays.
@@ -120,6 +127,7 @@ struct App {
 
     loadScene();
     gbuf.init(ctx, ctx.swapchain.extent);
+    outExtent = ctx.swapchain.extent;  // ssaa starts at 1
     shade.init(ctx, gbuf);
     if (std::filesystem::exists(NETWORK_PATH)) {
       try {
@@ -193,14 +201,22 @@ struct App {
     tone.setSource(ctx, shade.output.view);
   }
 
-  // Applies the "render size" choice. Runs at the start of a frame, never mid-recording.
+  // Sets the size P6 produces; P4 and P5 render at ssaa times it. The device must be idle.
+  void setOutputExtent(VkExtent2D extent) {
+    outExtent = extent;
+    setRenderExtent({extent.width * ssaa, extent.height * ssaa});
+    appliedSsaa = ssaa;
+  }
+
+  // Applies the "render size" and "anti-aliasing" choices. Runs at the start of a frame, never
+  // mid-recording.
   void applyRenderSize() {
     vkDeviceWaitIdle(dev());
     followWindow = renderSizeMode == 0;
     const VkExtent2D target = renderSizeMode == 0   ? ctx.swapchain.extent
                               : renderSizeMode == 1 ? DATASET_EXTENT
                                                     : TIMING_EXTENT;
-    setRenderExtent(target);
+    setOutputExtent(target);
     appliedRenderSizeMode = renderSizeMode;
   }
 
@@ -219,7 +235,7 @@ struct App {
       std::abort();
     }
     createSizeDependent();
-    if (followWindow) setRenderExtent(ctx.swapchain.extent);
+    if (followWindow) setOutputExtent(ctx.swapchain.extent);
     ImGui_ImplVulkan_SetMinImageCount(ctx.swapchain.image_count);
     resized = false;
   }
@@ -302,8 +318,9 @@ struct App {
     ImGui::NewFrame();
     ImGui::Begin("Timings");
     ImGui::Text("%s", ctx.gpu.properties.deviceName);
-    ImGui::Text("render %ux%u, window %ux%u", gbuf.extent.width, gbuf.extent.height,
-                ctx.swapchain.extent.width, ctx.swapchain.extent.height);
+    ImGui::Text("render %ux%u -> %ux%u, window %ux%u", gbuf.extent.width, gbuf.extent.height,
+                outExtent.width, outExtent.height, ctx.swapchain.extent.width,
+                ctx.swapchain.extent.height);
     for (const auto& [name, ms] : timer.results()) ImGui::Text("%-14s %7.3f ms", name.c_str(), ms);
     if (ImGui::Checkbox("vsync", &ctx.vsync)) resized = true;  // forces swapchain rebuild
     ImGui::Text("validation messages: %u", ctx.validationMessages);
@@ -335,6 +352,8 @@ struct App {
     if (!encode) ImGui::TextDisabled("data view: no exposure, tonemap or sRGB");
     ImGui::Combo("render size", &renderSizeMode,
                  "window\000" "800x800 (dataset)\000" "1920x1080 (timing)\000");
+    int aa = ssaa == 2 ? 1 : 0;  // applied by drawFrame at the start of the next frame
+    if (ImGui::Combo("anti-aliasing", &aa, "off\000" "2x2 supersampling\000")) ssaa = aa ? 2u : 1u;
 
     ImGui::SeparatorText("camera");
     ImGui::SliderInt("test pose", &poseIdx, 0, static_cast<int>(poses.cameraToWorld.size()) - 1);
@@ -421,8 +440,9 @@ struct App {
     captureNext = false;  // the capture was recorded into this command buffer
   }
 
-  // The same P6 pass again, into the offscreen 8-bit target at the full render extent, then a
-  // copy to the host-visible buffer. Used by the --check-* modes (and the evaluation capture).
+  // The same P6 pass again, into the offscreen 8-bit target at the output extent (the render
+  // extent divided by ssaa), then a copy to the host-visible buffer. Used by the --check-* modes
+  // and the evaluation capture.
   void recordCaptureTarget(VkCommandBuffer cmd, const TonemapParams& tp) {
     // WAR against the previous capture's copy out of this image; contents are not needed.
     imageBarrier(cmd, captureImg.image, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_NONE,
@@ -436,12 +456,12 @@ struct App {
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     color.clearValue.color = {{0.f, 0.f, 0.f, 1.f}};
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    ri.renderArea = {{0, 0}, gbuf.extent};
+    ri.renderArea = {{0, 0}, outExtent};
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &color;
     vkCmdBeginRendering(cmd, &ri);
-    tone.draw(cmd, true, VkRect2D{{0, 0}, gbuf.extent}, tp);
+    tone.draw(cmd, true, VkRect2D{{0, 0}, outExtent}, tp);
     vkCmdEndRendering(cmd);
     // RAW: colour writes -> the copy's transfer read.
     imageBarrier(cmd, captureImg.image, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -450,7 +470,7 @@ struct App {
                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy copy{};
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {gbuf.extent.width, gbuf.extent.height, 1};
+    copy.imageExtent = {outExtent.width, outExtent.height, 1};
     vkCmdCopyImageToBuffer(cmd, captureImg.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            readbackOut.buffer, 1, &copy);
     hostReadBarrier(cmd, readbackOut.buffer);
@@ -490,7 +510,7 @@ struct App {
   void drawFrame() {
     Frame& f = frames[frameIndex % FRAMES_IN_FLIGHT];
     VK_CHECK(vkWaitForFences(dev(), 1, &f.fence, VK_TRUE, UINT64_MAX));
-    if (renderSizeMode != appliedRenderSizeMode) applyRenderSize();
+    if (renderSizeMode != appliedRenderSizeMode || ssaa != appliedSsaa) applyRenderSize();
 
     uint32_t imageIndex = 0;
     VkResult r = vkAcquireNextImageKHR(dev(), ctx.swapchain.swapchain, UINT64_MAX, f.acquired,
@@ -540,16 +560,17 @@ struct App {
 
   // --- evaluation checks -------------------------------------------------------------------
 
-  // Pins the render extent to the dataset's 800x800 and creates the offscreen capture target.
+  // Pins the output extent to the dataset's 800x800 (the render extent to ssaa x that) and
+  // creates the offscreen capture target.
   void prepareCapture(const std::string& outDir) {
     std::filesystem::create_directories(outDir);
-    followWindow = false;  // the photos are 800x800: render at exactly that, whatever the window is
+    followWindow = false;  // the photos are 800x800: output exactly that, whatever the window is
     vkDeviceWaitIdle(dev());
-    setRenderExtent(DATASET_EXTENT);
-    captureImg = createImage2D(ctx, gbuf.extent, CAPTURE_FORMAT,
+    setOutputExtent(DATASET_EXTENT);
+    captureImg = createImage2D(ctx, outExtent, CAPTURE_FORMAT,
                                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     readbackOut = createReadbackBuffer(
-        ctx, static_cast<VkDeviceSize>(gbuf.extent.width) * gbuf.extent.height * 4);
+        ctx, static_cast<VkDeviceSize>(outExtent.width) * outExtent.height * 4);
   }
 
   // Renders one frame with a capture and returns the P6 result (RGBA8, row 0 = top).
@@ -564,8 +585,8 @@ struct App {
   // RGBA8 -> binary PPM (alpha dropped), for looking at what P6 produced.
   void writePpm(const std::string& file, const uint8_t* rgba) const {
     std::ofstream out(file, std::ios::binary);
-    out << "P6\n" << gbuf.extent.width << ' ' << gbuf.extent.height << "\n255\n";
-    std::vector<char> rgb(static_cast<size_t>(gbuf.extent.width) * gbuf.extent.height * 3);
+    out << "P6\n" << outExtent.width << ' ' << outExtent.height << "\n255\n";
+    std::vector<char> rgb(static_cast<size_t>(outExtent.width) * outExtent.height * 3);
     for (size_t i = 0; i < rgb.size() / 3; ++i)
       for (size_t c = 0; c < 3; ++c) rgb[i * 3 + c] = static_cast<char>(rgba[i * 4 + c]);
     out.write(rgb.data(), static_cast<std::streamsize>(rgb.size()));
@@ -633,7 +654,7 @@ struct App {
       const std::string file = outDir + "/tone_" + std::to_string(k) + ".rgba";
       std::ofstream out(file, std::ios::binary);
       out.write(reinterpret_cast<const char*>(rgba),
-                static_cast<std::streamsize>(gbuf.extent.width) * gbuf.extent.height * 4);
+                static_cast<std::streamsize>(outExtent.width) * outExtent.height * 4);
       std::printf("case %zu: exposure %+.1f EV, tonemap %s -> %s\n", k, cases[k].ev,
                   cases[k].mode == TONEMAP_CLAMP ? "clamp" : "reinhard", file.c_str());
     }
@@ -648,7 +669,7 @@ struct App {
   // the same way.
   void captureTestViews(const std::string& outDir, const char* pathName) {
     prepareCapture(outDir);
-    const uint32_t w = gbuf.extent.width, h = gbuf.extent.height;
+    const uint32_t w = outExtent.width, h = outExtent.height;
     std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
     const int count = static_cast<int>(poses.cameraToWorld.size());
     for (int i = 0; i < count; ++i) {
@@ -673,6 +694,8 @@ struct App {
                            {"images", count},
                            {"file_pattern", "r_<i>.png"},
                            {"size", {w, h}},
+                           {"ssaa", ssaa},
+                           {"render_extent", {gbuf.extent.width, gbuf.extent.height}},
                            {"channels", "RGB, 8 bit; background black"},
                            {"poses", POSES_PATH},
                            {"exposure_ev", exposure},
@@ -768,7 +791,7 @@ struct App {
     resized = true;     // makes drawFrame rebuild the swapchain with the new present mode
     followWindow = false;
     vkDeviceWaitIdle(dev());
-    setRenderExtent(opt.extent);
+    setOutputExtent(opt.extent);  // P4 / P5 run at ssaa x this
     appliedRenderSizeMode = renderSizeMode;  // the size is already applied: keep drawFrame from redoing it
 
     const uint32_t vendor = ctx.gpu.properties.vendorID;
@@ -806,7 +829,9 @@ struct App {
         {"sh_degree", shDegree},
         {"mesh", atlasMesh ? ATLAS_MESH_PATH : MESH_PATH},
         {"debug_view", debugView},
-        {"render_extent", {gbuf.extent.width, gbuf.extent.height}},
+        {"render_extent", {gbuf.extent.width, gbuf.extent.height}},  // what P4 / P5 process
+        {"output_extent", {outExtent.width, outExtent.height}},      // = render_extent / ssaa
+        {"ssaa", ssaa},
         {"window_extent", {ctx.swapchain.extent.width, ctx.swapchain.extent.height}},
         {"vsync", false},
         {"present_mode", pm < 4 ? modes[pm] : "other"},
@@ -829,8 +854,9 @@ struct App {
     }
     std::ofstream(jsonPath) << out.dump(2) << "\n";
 
-    std::printf("%s: %s, render %ux%u, fixed pose %d (%zu measurements)\n", jsonPath.c_str(),
-                gpu.name.c_str(), gbuf.extent.width, gbuf.extent.height, fixedPose, fixed.total.size());
+    std::printf("%s: %s, render %ux%u (ssaa %u), fixed pose %d (%zu measurements)\n", jsonPath.c_str(),
+                gpu.name.c_str(), gbuf.extent.width, gbuf.extent.height, ssaa, fixedPose,
+                fixed.total.size());
     auto print = [](const char* title, const Samples& s) {
       for (const auto& name : s.order) {
         const SampleStats st = computeStats(s.pass.at(name));
@@ -952,10 +978,16 @@ int main(int argc, char** argv) {
   // --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]
   //                                                  per-pass GPU timings as JSON (#40)
   // Path A reads bakePath(): [--atlas 4096] [--sh-degree 2] [--dirs 64] pick the bake (ablations).
+  // Both take [--ssaa 1|2]: 2 renders P4 / P5 at twice the size per axis, P6 averages 2x2.
   // Argument errors are reported before the window and the mesh are loaded.
   const bool capture = mode == "--capture-test-views";
   const bool bench = mode == "--benchmark";
   const std::string pathArg = option(argc, argv, "--path", "debug");
+  const std::string ssaaArg = option(argc, argv, "--ssaa", "1");
+  if ((capture || bench) && ssaaArg != "1" && ssaaArg != "2") {
+    std::fprintf(stderr, "--ssaa must be 1 or 2\n");
+    return 2;
+  }
   const int atlasArg = std::atoi(option(argc, argv, "--atlas", "4096").c_str());
   const int degreeArg = std::atoi(option(argc, argv, "--sh-degree", "2").c_str());
   const int dirsArg = std::atoi(option(argc, argv, "--dirs", "64").c_str());
@@ -969,7 +1001,7 @@ int main(int argc, char** argv) {
       return 2;
     }
     if (capture && (argc < 3 || argv[2][0] == '-')) {
-      std::fprintf(stderr, "usage: app --capture-test-views <out_dir> [--path A|B|debug]\n");
+      std::fprintf(stderr, "usage: app --capture-test-views <out_dir> [--path A|B|debug] [--ssaa 1|2]\n");
       return 2;
     }
   }
@@ -989,7 +1021,7 @@ int main(int argc, char** argv) {
         benchOpt.poseCycles < 0 || benchOpt.coolTimeoutS < 0) {
       std::fprintf(stderr, "usage: app --benchmark [out.json] [--frames N>=1] [--warmup N>=0] "
                            "[--render-size WxH] [--pose I] [--pose-cycles N>=0] "
-                           "[--cool-to C (0 = off)] [--cool-timeout S]\n");
+                           "[--cool-to C (0 = off)] [--cool-timeout S] [--ssaa 1|2]\n");
       return 2;
     }
     benchOpt.extent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
@@ -1025,6 +1057,7 @@ int main(int argc, char** argv) {
       }
       app.path = PATH_B;
     }
+    app.ssaa = ssaaArg == "2" ? 2u : 1u;  // applied by prepareCapture / benchmark
     if (capture) {
       app.captureTestViews(argv[2], pathArg.c_str());
     } else {
@@ -1063,6 +1096,7 @@ int main(int argc, char** argv) {
         app.exposure = static_cast<float>(k % 5) - 2.f;
         app.tonemapMode = k % 2;
         app.renderSizeMode = k % 3;
+        app.ssaa = (k / 3) % 2 == 0 ? 1u : 2u;  // supersampling on for k = 3, 4, 5
       }
       if (i == 200) {
         app.ctx.vsync = false;

@@ -138,6 +138,8 @@ timestamp.
 - [x] Check the targets (#46). AMD 860M: path A 7.41 ms (met), path B 25.75 ms (not met;
       the 3070 does about 5.4 ms), path A 28.11 dB (not met, 1.07 dB short; path B itself is
       28.84). Speed-up needs the 3070 run.
+      RTX 3070 with 2x2 SSAA for path A: all four met (path A 3.60 ms, 29.48 dB, 28.9x faster
+      than INGP-RFL; path B 5.72 ms), see results/rtx3070/summary.md.
 
   | Target | Goal |
   |---|---|

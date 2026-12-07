@@ -301,3 +301,61 @@
   met); path B 28.84 dB, 25.75 ms (target 16.6 ms not met on this iGPU). Ablations: SH degree
   0/1/2 = 27.17 / 27.90 / 28.11 dB; 16-128 directions 28.05-28.11 dB; atlas 2048 24.42 dB.
 - NOT done: LPIPS (needs PyTorch), the 10x speed-up check (needs the RTX 3070 run).
+
+## 2026-12-07 — eval/run_all.py on the RTX 3070 and an anti-aliasing experiment (Pattharakorn)
+- Ran (Claude Code): `eval/run_all.py --ingp-ms 104` on main at e4d3370 (RTX 3070 Laptop, driver
+  616.56, Release, 1920x1080). Output kept in results/rtx3070/no_aa_run/ (summary.md / .json,
+  timings.png, ablations.png; logs in results/rtx3070/logs/).
+- Result: path A total 2.17 ms at pose 0 (P4 1.94, P5 0.19, P6 0.03), 2.21 ms over all poses; path B
+  5.92 ms (P5 4.19), 7.74 ms over all poses. Speed-up of path A vs INGP-RFL's volume render at pose 0
+  (104 ms, wall clock incl. its copy to the host): 48x. Quality over the 200 test views: path A 28.12 dB /
+  SSIM 0.934, path B 28.84 dB / 0.947, INGP-RFL surface 31.57 dB / 0.961 (all measured by eval/metrics.py
+  on our black-background captures). Ablations match the 860M within 0.02 dB. Targets: both times and
+  the 10x speed-up met; path A PSNR 28.12 < 29.18 not met.
+- Measured (one-off script, our compositing, 200 poses): INGP-RFL scores 31.57 (surface) / 32.22 dB
+  (volume) under eval/metrics.py, vs 31.18 / 31.92 from its own run.py. Human decision (Pattharakorn):
+  keep the documented target 29.18 dB (our own trained model, run.py surface 31.18 - 2 dB); the paper's
+  numbers are not the reference because our model is the 10k-step preset.
+- Experiment (offline, not merged; replaced by the in-app SSAA of the next entry): 38-62 % of path
+  B's squared error is at silhouettes (1 sample per pixel; INGP-RFL takes 8). A temporary
+  `--capture-scale N` and eval/supersample.py (averages N x N pixels in linear light, then scores). 2x2 supersampling:
+  path A 28.12 -> 29.48 dB, path B 28.84 -> 30.26 dB. Cost measured at 3840x2160 (pose 0): path A
+  P4-P6 3.74 ms (still within 8 ms), path B P5 alone 14.0 ms median / 17.6 ms mean, total ~21 ms mean
+  (above 16.6 ms). So 2x2 supersampling would fit path A only.
+- Human decision (Pattharakorn): do not implement anti-aliasing until the team decides.
+- Also fixed (Claude Code), reported by Thanakrit: tools/check_network.py printed the fixture drift but
+  passed anyway. It now fails on a stale fixture (NPZ colours != reference.py by > 1e-4) and when
+  inputs.bin was not prepared from the NPZ. Verified: real fixture PASS (drift 0), fixture with rgb
+  shifted by 1e-3 FAIL, NPZ with other positions FAIL.
+- NOT checked: a 3x3 factor, the cause of the occasional single slow frames (27-68 ms) seen in some
+  path B runs.
+
+## 2026-12-07 — 2x2 supersampling (SSAA) for path A, results per GPU (Pattharakorn)
+- Human decision (Pattharakorn): implement anti-aliasing for path A now (the team had not answered).
+- Generated (Claude Code): `ssaa` in src/main.cpp. P4 and P5 render at 2x the output size per axis
+  (3840x2160 for 1080p, 1600x1600 for the 800x800 captures); P6 is unchanged: its one bilinear tap
+  per output pixel lands exactly on the corner shared by a 2x2 block, so the sampler weights the four
+  samples 1/4 each, in linear light before exposure and tonemap (an exact box filter; the P5 output is
+  RGBA16F, which Vulkan requires to support linear filtering). Only factor 2 is offered because only
+  there the single tap is exact. `--ssaa 1|2` for capture and benchmark, UI "anti-aliasing", --smoke
+  toggles it; timings.json / capture_info.json record `ssaa`, `render_extent` (what P4 / P5
+  process) and `output_extent`. eval/run_all.py runs path A with 2x2 (`--ssaa-a`, default 2), keeps a
+  "path A, no AA" row, path B stays at 1 sample (2x2 measured ~21 ms, over its 16.6 ms budget).
+  The temporary `--capture-scale` and eval/supersample.py were removed.
+- Verified: Debug builds, 0 validation / sync-validation messages in --smoke (SSAA on and off, window
+  resizes), --check-tonemap (PASS), --check-silhouette (PASS, IoU 0.986-0.992) and the 200-view path A
+  capture with --ssaa 2. That capture scores 29.48 dB, the same as the offline average of the 2x
+  captures, so P6 averages as intended. `--ssaa 3` is refused.
+- Result (`eval/run_all.py --out results/rtx3070 --ingp-ms 104`, RTX 3070 Laptop, driver 616.56,
+  Release, 54-70 C, SM clock 1410-1800 MHz, power cap only): path A with 2x2 SSAA 29.48 dB / SSIM
+  0.944 (no AA 28.12 / 0.934), 3.60 ms at pose 0 (P4 3.08, P5 0.46, P6 0.06), 3.50 ms over all poses;
+  path B 28.84 dB, 5.72 ms / 7.87 ms (median 6.76; one frame of 99 ms in the all-poses block, cause
+  not investigated). All four targets met: path A <= 8 ms, path B <= 16.6 ms, 28.9x faster than
+  INGP-RFL's volume render at pose 0 (wall clock incl. its copy to the host), path A PSNR 29.48 >=
+  29.18 dB. Ablations with SSAA: SH degree 0/1/2 = 28.18 / 29.18 / 29.48 dB; directions 16-128
+  29.42-29.48; atlas 2048 26.49 dB.
+- results/ is now one folder per GPU (results/README.md): rtx3070/ (this run; no_aa_run/ = the run
+  before SSAA), radeon860m/ (Kantinun's run, moved, made before SSAA existed), rtx4070super/
+  (Thanakrit, not run yet).
+- NOT checked: SSAA on the AMD 860M (path A took 7.41 ms there without it; 2x2 renders 4x the pixels,
+  so it may not fit 8 ms: `--ssaa-a 1` keeps the old setting), Linux.

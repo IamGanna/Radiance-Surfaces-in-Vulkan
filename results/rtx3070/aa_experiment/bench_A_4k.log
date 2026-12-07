@@ -1,0 +1,13 @@
+GPU: NVIDIA GeForce RTX 3070 Laptop GPU
+mesh data/lego/atlas.bin: 2703557 vertices, 2724070 triangles, loaded in 125 ms
+test poses: 200, camera_angle_x 0.691111
+aa_out/bench_A_4k.json: NVIDIA GeForce RTX 3070 Laptop GPU, render 3840x2160, fixed pose 0 (300 measurements)
+  fixed    P4 gbuffer     mean   3.210  median   3.085  p95   3.545 ms
+  fixed    P5 shading     mean   0.472  median   0.345  p95   0.674 ms
+  fixed    P6 tonemap+ui  mean   0.060  median   0.055  p95   0.062 ms
+  all      P4 gbuffer     mean   3.065  median   2.510  p95   5.079 ms
+  all      P5 shading     mean   0.472  median   0.431  p95   0.750 ms
+  all      P6 tonemap+ui  mean   0.064  median   0.060  p95   0.073 ms
+  GPU during all_poses  SM clock 1440-1440 MHz (median 1440, max 2100), up to 68 C, throttle 0x0000000000000004, 1 samples
+  GPU during fixed_pose SM clock 1320-1455 MHz (median 1455, max 2100), up to 67 C, throttle 0x0000000000000005, 2 samples
+validation messages: 0

@@ -1,0 +1,180 @@
+{
+ "main_setting": {
+  "atlas": 4096,
+  "degree": 2,
+  "dirs": 64
+ },
+ "bake_ms": {
+  "P1 uv raster": 1.14,
+  "P2 field + SH fit": 2482.91,
+  "P3 dilation": 15.88
+ },
+ "quality": {
+  "A": {
+   "psnr_photo": 28.116848738241806,
+   "ssim_photo": 0.9340523251489656,
+   "psnr_ingp": 28.64626648852374,
+   "ssim_ingp": 0.9553023866436636,
+   "ingp_psnr_photo": 31.572763230802337,
+   "ingp_ssim_photo": 0.960683715950373
+  },
+  "B": {
+   "psnr_photo": 28.83532798965734,
+   "ssim_photo": 0.9465417740863726,
+   "psnr_ingp": 29.447304419345784,
+   "ssim_ingp": 0.9713467739483466,
+   "ingp_psnr_photo": 31.572763230802337,
+   "ingp_ssim_photo": 0.960683715950373
+  }
+ },
+ "bench": {
+  "A": {
+   "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+   "driver": "616.56",
+   "build": "Release",
+   "passes_ms": {
+    "P4 gbuffer": 1.9443977280000015,
+    "P5 shading": 0.19206144000000025,
+    "P6 tonemap+ui": 0.03242086399999978
+   },
+   "total_ms": 2.168880032,
+   "total_all_poses_ms": 2.2053053440000014
+  },
+  "B": {
+   "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+   "driver": "616.56",
+   "build": "Release",
+   "passes_ms": {
+    "P4 gbuffer": 1.694688032,
+    "P5 shading": 4.192069631999999,
+    "P6 tonemap+ui": 0.03121868799999971
+   },
+   "total_ms": 5.917976351999997,
+   "total_all_poses_ms": 7.7424421119999955
+  }
+ },
+ "ablations": {
+  "sh_degree": [
+   {
+    "value": 0,
+    "bake_ms": {
+     "P1 uv raster": 1.05,
+     "P2 field + SH fit": 2434.8,
+     "P3 dilation": 15.61
+    },
+    "psnr_photo": 27.17933557631143,
+    "ssim_photo": 0.9149575894143244
+   },
+   {
+    "value": 1,
+    "bake_ms": {
+     "P1 uv raster": 1.14,
+     "P2 field + SH fit": 2426.72,
+     "P3 dilation": 15.51
+    },
+    "psnr_photo": 27.908037541508616,
+    "ssim_photo": 0.9294531019926867
+   },
+   {
+    "value": 2,
+    "bake_ms": {
+     "P1 uv raster": 1.14,
+     "P2 field + SH fit": 2482.91,
+     "P3 dilation": 15.88
+    },
+    "psnr_photo": 28.116848738241806,
+    "ssim_photo": 0.9340523251489656
+   }
+  ],
+  "directions": [
+   {
+    "value": 16,
+    "bake_ms": {
+     "P1 uv raster": 1.15,
+     "P2 field + SH fit": 617.46,
+     "P3 dilation": 15.95
+    },
+    "psnr_photo": 28.055726419854146,
+    "ssim_photo": 0.9319832023784858
+   },
+   {
+    "value": 32,
+    "bake_ms": {
+     "P1 uv raster": 1.14,
+     "P2 field + SH fit": 1229.18,
+     "P3 dilation": 15.94
+    },
+    "psnr_photo": 28.104263794750306,
+    "ssim_photo": 0.9335998278342464
+   },
+   {
+    "value": 64,
+    "bake_ms": {
+     "P1 uv raster": 1.14,
+     "P2 field + SH fit": 2482.91,
+     "P3 dilation": 15.88
+    },
+    "psnr_photo": 28.116848738241806,
+    "ssim_photo": 0.9340523251489656
+   },
+   {
+    "value": 128,
+    "bake_ms": {
+     "P1 uv raster": 1.14,
+     "P2 field + SH fit": 5005.81,
+     "P3 dilation": 15.65
+    },
+    "psnr_photo": 28.1175013264014,
+    "ssim_photo": 0.9341219301071729
+   }
+  ],
+  "atlas": [
+   {
+    "value": 2048,
+    "bake_ms": {
+     "P1 uv raster": 0.91,
+     "P2 field + SH fit": 599.51,
+     "P3 dilation": 1.73
+    },
+    "psnr_photo": 24.403197750351932,
+    "ssim_photo": 0.8623395976029493
+   },
+   {
+    "value": 4096,
+    "bake_ms": {
+     "P1 uv raster": 1.14,
+     "P2 field + SH fit": 2482.91,
+     "P3 dilation": 15.88
+    },
+    "psnr_photo": 28.116848738241806,
+    "ssim_photo": 0.9340523251489656
+   }
+  ]
+ },
+ "targets": [
+  {
+   "name": "path A frame time (P4-P6)",
+   "goal": "<= 8 ms",
+   "measured": "2.17 ms",
+   "met": true
+  },
+  {
+   "name": "path B frame time (P4-P6)",
+   "goal": "<= 16.6 ms",
+   "measured": "5.92 ms",
+   "met": true
+  },
+  {
+   "name": "speed-up of path A vs INGP-RFL",
+   "goal": ">= 10x",
+   "measured": "48.1x",
+   "met": true
+  },
+  {
+   "name": "path A PSNR vs photos",
+   "goal": ">= 29.18 dB",
+   "measured": "28.12 dB",
+   "met": false
+  }
+ ]
+}
