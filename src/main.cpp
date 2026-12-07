@@ -1,5 +1,7 @@
 // Vulkan 1.3 renderer, work in progress: P4 G-buffer -> P5 shading (debug views for now) ->
 // P6 tonemap + ImGui, with per-pass GPU timestamps.
+#include "baker/baker.h"
+#include "baker/uv_atlas.h"
 #include "core/context.h"
 #include "core/mesh.h"
 #include "core/results.h"
@@ -61,8 +63,10 @@ struct App {
   int poseIdx = 0;
 
   // UI state
-  int path = PATH_DEBUG;  // path A is not implemented yet (needs the baker); B needs data/lego/network.json
-  int shDegree = 2;       // 0 (diffuse only), 1, 2: path A only
+  int path = PATH_DEBUG;  // A needs the atlas mesh and a bake (app --bake), B needs data/lego/network.json
+  int shDegree = 2;       // 0 (diffuse only), 1, 2: path A only; below the bake's degree = truncated
+  std::string bakeFile = bakePath(4096, 2, 64);  // path A's SH textures (--atlas, --sh-degree, --dirs)
+  bool atlasMesh = false;                    // the mesh has atlas UVs (data/lego/atlas.bin)
   int debugView = DEBUG_NORMAL;
   float exposure = 0.f;  // EV
   int tonemapMode = TONEMAP_CLAMP;
@@ -128,6 +132,12 @@ struct App {
       std::printf("%s not found: path B is off (python tools/export_weights.py data/lego/model.ingp)\n",
                   NETWORK_PATH);
     }
+    // The bake's texels belong to the atlas mesh's UVs: without that mesh path A would be garbage.
+    std::string err;
+    if (!atlasMesh)
+      std::printf("%s not found: path A is off (app --bake)\n", ATLAS_MESH_PATH);
+    else if (!shade.initPathA(ctx, bakeFile, err))
+      std::printf("path A is off: %s\n", err.c_str());
     tone.init(ctx, ctx.swapchain.image_format);
     tone.setSource(ctx, shade.output.view);
     createSizeDependent();
@@ -137,15 +147,19 @@ struct App {
   }
 
   void loadScene() {
+    // The atlas mesh (made by --bake) has the UVs path A needs; both paths then draw the same mesh.
+    // Without it, the 512 export without UVs (paths B and debug only).
+    atlasMesh = std::filesystem::exists(ATLAS_MESH_PATH);
+    const char* meshPath = atlasMesh ? ATLAS_MESH_PATH : MESH_PATH;
     MeshCpu cpu;
     std::string err;
-    if (!loadPly(MESH_PATH, cpu, err)) {
-      std::fprintf(stderr, "cannot load %s: %s (run from the repository root)\n", MESH_PATH,
+    if (!(atlasMesh ? loadMeshBin(meshPath, cpu, err) : loadPly(meshPath, cpu, err))) {
+      std::fprintf(stderr, "cannot load %s: %s (run from the repository root)\n", meshPath,
                    err.c_str());
       std::abort();
     }
-    std::printf("mesh: %zu vertices, %zu triangles, parsed in %.0f ms\n", cpu.vertices.size(),
-                cpu.indices.size() / 3, cpu.stats.parseMs);
+    std::printf("mesh %s: %zu vertices, %zu triangles, loaded in %.0f ms\n", meshPath,
+                cpu.vertices.size(), cpu.indices.size() / 3, cpu.stats.parseMs);
     mesh = uploadMesh(ctx, cpu);
     if (!loadTestPoses(POSES_PATH, poses, err)) {
       std::fprintf(stderr, "cannot load %s: %s\n", POSES_PATH, err.c_str());
@@ -295,8 +309,8 @@ struct App {
     ImGui::Text("validation messages: %u", ctx.validationMessages);
 
     ImGui::SeparatorText("shading");
-    // Path A needs the baked SH textures (baker, #4), path B needs data/lego/network.json.
-    ImGui::BeginDisabled();
+    // Path A needs the atlas mesh and the baked SH textures, path B needs data/lego/network.json.
+    ImGui::BeginDisabled(!shade.hasPathA());
     ImGui::RadioButton("path A (SH)", &path, PATH_A);
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -653,6 +667,8 @@ struct App {
     nlohmann::json info = {{"schema", 1},
                            {"scene", "lego"},
                            {"path", pathName},
+                           {"bake", path == PATH_A ? bakeFile : ""},
+                           {"sh_degree", shDegree},
                            {"debug_view", debugView},
                            {"images", count},
                            {"file_pattern", "r_<i>.png"},
@@ -786,6 +802,9 @@ struct App {
         {"schema", 1},
         {"scene", "lego"},
         {"path", pathName},
+        {"bake", path == PATH_A ? bakeFile : ""},
+        {"sh_degree", shDegree},
+        {"mesh", atlasMesh ? ATLAS_MESH_PATH : MESH_PATH},
         {"debug_view", debugView},
         {"render_extent", {gbuf.extent.width, gbuf.extent.height}},
         {"window_extent", {ctx.swapchain.extent.width, ctx.swapchain.extent.height}},
@@ -901,20 +920,51 @@ int main(int argc, char** argv) {
     return rc != 0 || messages > 0 ? 1 : 0;
   }
 
+  // --bake [--atlas 4096] [--dirs 64] [--degree 2]: P1-P3, writes data/lego/sh_<N>_d<D>.bin (#25-#30)
+  if (mode == "--bake") {
+    BakeOptions opt;
+    opt.atlas = static_cast<uint32_t>(std::atoi(option(argc, argv, "--atlas", "4096").c_str()));
+    opt.dirs = static_cast<uint32_t>(std::atoi(option(argc, argv, "--dirs", "64").c_str()));
+    opt.degree = static_cast<uint32_t>(std::atoi(option(argc, argv, "--degree", "2").c_str()));
+    // At least 16 directions so the 9 SH of degree 2 are well determined; at most 1024 so a P2
+    // chunk (16 rows at least) stays short.
+    if (opt.atlas < 256 || opt.atlas > 8192 || opt.atlas % 16 != 0 || opt.dirs < 16 ||
+        opt.dirs > 1024 || opt.degree > 2) {
+      std::fprintf(stderr, "usage: app --bake [--atlas 256..8192, multiple of 16] [--dirs 16..1024] "
+                           "[--degree 0|1|2]\n");
+      return 2;
+    }
+    Context ctx;
+    ctx.init(64, 64, "bake");
+    int rc = 1;
+    if (opt.atlas > ctx.gpu.properties.limits.maxImageDimension2D)
+      std::fprintf(stderr, "this GPU's images are at most %u texels wide\n",
+                   ctx.gpu.properties.limits.maxImageDimension2D);
+    else
+      rc = runBake(ctx, NETWORK_PATH, opt);
+    const uint32_t messages = ctx.validationMessages;
+    std::printf("validation messages: %u\n", messages);
+    ctx.destroy();
+    return rc != 0 || messages > 0 ? 1 : 0;
+  }
+
   // --capture-test-views <dir> [--path A|B|debug]    PNG of every test pose (#38)
   // --benchmark [timings.json] [--frames N] [--warmup N] [--render-size WxH] [--pose I]
   //                                                  per-pass GPU timings as JSON (#40)
+  // Path A reads bakePath(): [--atlas 4096] [--sh-degree 2] [--dirs 64] pick the bake (ablations).
   // Argument errors are reported before the window and the mesh are loaded.
   const bool capture = mode == "--capture-test-views";
   const bool bench = mode == "--benchmark";
   const std::string pathArg = option(argc, argv, "--path", "debug");
+  const int atlasArg = std::atoi(option(argc, argv, "--atlas", "4096").c_str());
+  const int degreeArg = std::atoi(option(argc, argv, "--sh-degree", "2").c_str());
+  const int dirsArg = std::atoi(option(argc, argv, "--dirs", "64").c_str());
+  if (atlasArg <= 0 || degreeArg < 0 || degreeArg > 2 || dirsArg <= 0) {
+    std::fprintf(stderr, "--atlas and --dirs must be > 0, --sh-degree 0, 1 or 2\n");
+    return 2;
+  }
   if (capture || bench) {
-    if (pathArg == "A") {
-      std::fprintf(stderr,
-                   "--path A is not implemented yet (needs the baker); use --path B or debug\n");
-      return 2;
-    }
-    if (pathArg != "debug" && pathArg != "B") {
+    if (pathArg != "debug" && pathArg != "A" && pathArg != "B") {
       std::fprintf(stderr, "--path must be A, B or debug\n");
       return 2;
     }
@@ -951,9 +1001,21 @@ int main(int argc, char** argv) {
   const bool smoke = mode == "--smoke";
 
   App app;
+  app.bakeFile = bakePath(static_cast<uint32_t>(atlasArg), static_cast<uint32_t>(degreeArg),
+                          static_cast<uint32_t>(dirsArg));
+  app.shDegree = degreeArg;
   app.init();
   if (capture || bench) {
     app.path = PATH_DEBUG;
+    if (pathArg == "A") {
+      if (!app.shade.hasPathA()) {
+        std::fprintf(stderr, "--path A needs %s and %s (app --bake)\n", ATLAS_MESH_PATH,
+                     app.bakeFile.c_str());
+        app.destroy();
+        return 2;
+      }
+      app.path = PATH_A;
+    }
     if (pathArg == "B") {
       if (!app.shade.hasPathB()) {
         std::fprintf(stderr, "--path B needs %s (python tools/export_weights.py data/lego/model.ingp)\n",

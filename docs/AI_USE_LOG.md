@@ -220,7 +220,7 @@
   src/testbed_nerf.cu (around line 2288) converts sRGB to linear before
   accumulation when training.linear_colors is false. Use rgb_linear for a
   linear P5 output. Confirm the training setting before final evaluation.
-## 2026-12-07 � #20, #21, #22 and path B of #34: network.glsl, loader, test pass, P5 path B (Pattharakorn)
+## 2026-12-07 — #20, #21, #22 and path B of #34: network.glsl, loader, test pass, P5 path B (Pattharakorn)
 - Generated (Claude Code): shaders/common/network.glsl (hash grid, density MLP, direction SH, colour MLP,
   one fp32 implementation), src/network/network.{h,cpp} (loads network.json + network.bin into a
   storage buffer + 256-byte uniform buffer, refuses another architecture), shaders/network_test.comp +
@@ -257,7 +257,7 @@
 - NOT checked: AMD / Intel GPU, Linux (the shared-memory size and workgroup limits are the likely trouble), fp16 (#23). Original issue #18's per-point comparison with a native oracle is still open (pyngp has no
   point query).
 
-## 2026-12-07 � Kantinun's fp16 shared-memory fix to path B, rerun on the RTX 3070 (Pattharakorn)
+## 2026-12-07 — Kantinun's fp16 shared-memory fix to path B, rerun on the RTX 3070 (Pattharakorn)
 - Kantinun pushed e97019b to PR #55: the MLP weights are kept in shared memory as packed fp16 (20 KB instead
   of 40 KB, so they fit the AMD 860M's 32 KB), the loader asks for >= 20480 B, the --test-network readback has
   a COPY -> HOST barrier, unused includes / a member were removed, NET_SET must be defined by the shader.
@@ -271,3 +271,33 @@
   fp16 is at most a few percent slower on this GPU, partly the lower clock of these runs; the gain is that it
   runs on GPUs with less shared memory.
 - NOT checked: the AMD 860M itself (Kantinun's machine), Linux.
+
+## 2026-12-07 — Baker P1-P3 (#25-#32)
+- Generated (Claude Code): xatlas in CMake (FetchContent, pinned commit), src/baker/ (uv_atlas,
+  baker), shaders uv_raster.vert/.frag (P1), bake_sh.comp (P2), dilate.comp (P3), common/sh.glsl,
+  `app --bake`, tools/check_bake.py (selftest + compare). Mesh UVs as a second vertex buffer.
+- P2 fits the SH by least squares in world axes (selftest: the plain hemisphere projection gives
+  1.25 / 0.87 / 0.57 for a constant 1.0, least squares gives 1.0 exactly and does not depend on the
+  tangent frame). P2 runs in row chunks to stay under the Windows 2 s GPU timeout.
+- Problems found while running: xatlas did not finish on the whole mesh (> 30 min); fixed by
+  splitting faces on a grid (xatlas per-face material). xatlas skips zero-area faces (1e-5 of the
+  area). The 256 mesh exported for xatlas was too coarse: path B on it scored 23.18 dB, path A
+  23.09 dB (so the bake itself loses only 0.09 dB).
+- Human decision (Kantinun): switch back to the 512 mesh (8x8x8 grid, xatlas 97 s, 220,905 charts)
+  and bake at 4096 (2048 gives 24.42 dB).
+- Verified: check_bake.py compare PASS on 100 random texels (worst 0.52 of the fp16 tolerance);
+  Debug bake 0 validation messages. AMD 860M, 4096: P1 16 ms, P2 16 s, P3 85 ms.
+- NOT checked: the bake on the RTX 3070 / Linux.
+
+## 2026-12-07 — Path A rendering (#34) and evaluation (#41-#46)
+- Generated (Claude Code): shaders/shade_a.comp (SH textures sampled bilinearly at the G-buffer
+  UV, evaluated toward the camera), path A loading in shading.cpp, `--path A` with --atlas /
+  --sh-degree / --dirs in main.cpp, eval/metrics.py (PSNR, SSIM), eval/run_all.py (captures,
+  benchmarks, ablations, plots, target check).
+- Verified: 200 test views in Debug, 0 validation messages; smoke test 0 messages. Silhouette IoU
+  floor in check_results.py lowered 0.97 -> 0.93 after measuring (right pose 0.943-0.97, wrong
+  pose 0.905).
+- Result (AMD 860M, Release, 1080p): path A 28.11 dB / SSIM 0.934, 7.41 ms per frame (target 8 ms
+  met); path B 28.84 dB, 25.75 ms (target 16.6 ms not met on this iGPU). Ablations: SH degree
+  0/1/2 = 27.17 / 27.90 / 28.11 dB; 16-128 directions 28.05-28.11 dB; atlas 2048 24.42 dB.
+- NOT done: LPIPS (needs PyTorch), the 10x speed-up check (needs the RTX 3070 run).

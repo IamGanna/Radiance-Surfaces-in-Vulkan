@@ -45,15 +45,17 @@ void GBuffer::init(const Context& ctx, VkExtent2D renderExtent) {
   stages[1].module = frag;
   stages[1].pName = "main";
 
-  // Binding 0: interleaved Vertex {pos, nrm}. UVs will come as a second binding later.
-  VkVertexInputBindingDescription bind{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-  VkVertexInputAttributeDescription attrs[2] = {
+  // Binding 0: interleaved Vertex {pos, nrm}. Binding 1: atlas UV.
+  VkVertexInputBindingDescription bind[2] = {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                             {1, sizeof(glm::vec2), VK_VERTEX_INPUT_RATE_VERTEX}};
+  VkVertexInputAttributeDescription attrs[3] = {
       {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)},
-      {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, nrm)}};
+      {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, nrm)},
+      {2, 1, VK_FORMAT_R32G32_SFLOAT, 0}};
   VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-  vi.vertexBindingDescriptionCount = 1;
-  vi.pVertexBindingDescriptions = &bind;
-  vi.vertexAttributeDescriptionCount = 2;
+  vi.vertexBindingDescriptionCount = 2;
+  vi.pVertexBindingDescriptions = bind;
+  vi.vertexAttributeDescriptionCount = 3;
   vi.pVertexAttributeDescriptions = attrs;
   VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
   ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -195,8 +197,9 @@ void GBuffer::record(VkCommandBuffer cmd, const MeshGpu& mesh, const glm::mat4& 
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-  const VkDeviceSize offset = 0;
-  vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.vertex.buffer, &offset);
+  const VkBuffer vbs[2] = {mesh.vertex.buffer, mesh.uv.buffer};
+  const VkDeviceSize offsets[2] = {0, 0};
+  vkCmdBindVertexBuffers(cmd, 0, 2, vbs, offsets);
   vkCmdBindIndexBuffer(cmd, mesh.index.buffer, 0, VK_INDEX_TYPE_UINT32);
   vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4), &viewProj);
   vkCmdDrawIndexed(cmd, mesh.indexCount, 1, 0, 0, 0);

@@ -174,17 +174,28 @@ vec3 netSrgbToLinear(vec3 c) {
   return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
 }
 
-// Radiance leaving the surface point `posWorld` towards the camera that looks along `dirWorld`
-// (camera -> surface). Linear RGB, ready for P6, which encodes sRGB once.
-vec3 networkRadiance(vec3 posWorld, vec3 dirWorld) {
+// The position half of the network (hash grid + density MLP). The baker's P2 runs it once per
+// texel and networkColor once per direction.
+void networkFeatures(vec3 posWorld, out vec4 feat[4]) {
   vec4 enc[8];
   netEncodePosition(netPositionToUnit(posWorld), enc);
-  vec4 feat[4];
   netDensityMlp(enc, feat);
+}
+
+// Radiance towards a camera that looks along `dirWorld` (camera -> surface), from the features of
+// the surface point. Linear RGB, ready for P6, which encodes sRGB once.
+vec3 networkColor(const vec4 feat[4], vec3 dirWorld) {
   vec4 sh[4];
   netDirectionSh(netDirectionToNet(dirWorld), sh);
   const vec3 rgb = netSigmoid(netColorMlp(feat, sh));
   // INGP-RFL trains with linear_colors = false: the network output is sRGB-space and the renderer
   // converts it to linear per sample (checked against pyngp, docs/network_format.md).
   return netMeta.flags.x != 0u ? netSrgbToLinear(rgb) : rgb;
+}
+
+// Radiance leaving the surface point `posWorld` towards the camera that looks along `dirWorld`.
+vec3 networkRadiance(vec3 posWorld, vec3 dirWorld) {
+  vec4 feat[4];
+  networkFeatures(posWorld, feat);
+  return networkColor(feat, dirWorld);
 }

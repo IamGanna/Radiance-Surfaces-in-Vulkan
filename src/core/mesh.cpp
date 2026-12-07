@@ -4,6 +4,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <limits>
 
@@ -167,8 +168,61 @@ bool loadPly(const std::string& path, MeshCpu& out, std::string& err) {
     err = "unexpected data after the last face";
     return false;
   }
+  out.uvs.assign(vertexCount, glm::vec2(0.f));  // a PLY has no atlas
 
   st.parseMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  return true;
+}
+
+namespace {
+constexpr uint32_t MESH_BIN_MAGIC = 0x31424D52;  // "RMB1"
+}  // namespace
+
+bool saveMeshBin(const std::string& path, const MeshCpu& mesh) {
+  std::ofstream f(path, std::ios::binary);
+  const uint32_t header[3] = {MESH_BIN_MAGIC, static_cast<uint32_t>(mesh.vertices.size()),
+                              static_cast<uint32_t>(mesh.indices.size())};
+  f.write(reinterpret_cast<const char*>(header), sizeof(header));
+  f.write(reinterpret_cast<const char*>(mesh.vertices.data()), mesh.vertices.size() * sizeof(Vertex));
+  f.write(reinterpret_cast<const char*>(mesh.uvs.data()), mesh.uvs.size() * sizeof(glm::vec2));
+  f.write(reinterpret_cast<const char*>(mesh.indices.data()), mesh.indices.size() * sizeof(uint32_t));
+  return static_cast<bool>(f);
+}
+
+bool loadMeshBin(const std::string& path, MeshCpu& out, std::string& err) {
+  const auto t0 = std::chrono::steady_clock::now();
+  std::vector<char> file;
+  if (!readFile(path, file, err)) return false;
+  uint32_t header[3];
+  if (file.size() < sizeof(header)) {
+    err = path + " is too short";
+    return false;
+  }
+  std::memcpy(header, file.data(), sizeof(header));
+  const uint64_t nv = header[1], ni = header[2];
+  const uint64_t want = sizeof(header) + nv * (sizeof(Vertex) + sizeof(glm::vec2)) + ni * sizeof(uint32_t);
+  if (header[0] != MESH_BIN_MAGIC || file.size() != want || nv == 0 || ni == 0 || ni % 3 != 0) {
+    err = path + " is not a mesh cache of this version (delete it to rebuild)";
+    return false;
+  }
+  const char* p = file.data() + sizeof(header);
+  out.vertices.resize(nv);
+  out.uvs.resize(nv);
+  out.indices.resize(ni);
+  std::memcpy(out.vertices.data(), p, nv * sizeof(Vertex));
+  p += nv * sizeof(Vertex);
+  std::memcpy(out.uvs.data(), p, nv * sizeof(glm::vec2));
+  p += nv * sizeof(glm::vec2);
+  std::memcpy(out.indices.data(), p, ni * sizeof(uint32_t));
+  for (uint32_t i : out.indices) {
+    if (i >= nv) {
+      err = path + " has an index outside the vertex range";
+      return false;
+    }
+  }
+  out.stats = {};
+  out.stats.parseMs =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   return true;
 }
@@ -179,6 +233,8 @@ MeshGpu uploadMesh(const Context& ctx, const MeshCpu& mesh) {
   g.indexCount = static_cast<uint32_t>(mesh.indices.size());
   g.vertex = createDeviceBuffer(ctx, mesh.vertices.data(), mesh.vertices.size() * sizeof(Vertex),
                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+  g.uv = createDeviceBuffer(ctx, mesh.uvs.data(), mesh.uvs.size() * sizeof(glm::vec2),
+                            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
   g.index = createDeviceBuffer(ctx, mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t),
                                VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
   return g;
@@ -186,6 +242,7 @@ MeshGpu uploadMesh(const Context& ctx, const MeshCpu& mesh) {
 
 void destroyMesh(const Context& ctx, MeshGpu& mesh) {
   destroyBuffer(ctx, mesh.vertex);
+  destroyBuffer(ctx, mesh.uv);
   destroyBuffer(ctx, mesh.index);
   mesh = {};
 }

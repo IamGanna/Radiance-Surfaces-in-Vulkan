@@ -1,0 +1,124 @@
+#version 460
+#extension GL_EXT_control_flow_attributes : require  // [[unroll]] here and in network.glsl
+// texelFetch on a texture2D that has no sampler (P1's output is read exactly, unfiltered).
+#extension GL_EXT_samplerless_texture_functions : require
+// P2 field evaluation + SH fit. One invocation per atlas texel. For a texel P1 covered: run the
+// network in `dirs` directions spread over the hemisphere around the normal, then fit the SH of
+// shDegree <= 2 to those colours by least squares, in world axes (tools/check_bake.py selftest shows
+// the fit is exact for SH inputs, unbiased, and the same in any frame). Empty texels get 0.
+// Dispatched in row chunks (rowOffset) so that no single submission runs into the Windows GPU
+// timeout. 16x16: the workgroup shares one copy of the MLP weights (network.glsl).
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform texture2D posTex;  // xyz world position, w = 1 covered
+layout(set = 0, binding = 1) uniform texture2D nrmTex;  // xyz world normal
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D shImg[7];
+
+#define NET_SET 1
+#include "network.glsl"
+#include "sh.glsl"
+
+// 16 bytes, mirrors BakePush in src/baker/baker.cpp.
+layout(push_constant) uniform Push {
+  uint rowOffset;
+  uint dirs;
+  uint degree;  // 0, 1, 2
+  uint radius;  // P3 only
+} pc;
+
+// Direction i of `count` Fibonacci directions on the hemisphere around the unit normal n, the same
+// as tools/check_bake.py hemisphere_dirs + frame. The frame (Duff et al. 2017, "Building an
+// orthonormal basis, revisited") only places the directions; the fit is in world axes.
+vec3 hemisphereDir(vec3 n, uint i, uint count) {
+  const float k = float(i) + 0.5;
+  const float z = 1.0 - k / float(count);
+  const float r = sqrt(max(1.0 - z * z, 0.0));
+  const float phi = 6.283185307179586 * fract(k * 0.3819660112501051);  // golden angle * k
+  const float s = n.z >= 0.0 ? 1.0 : -1.0;
+  const float a = -1.0 / (s + n.z);
+  const float b = n.x * n.y * a;
+  const vec3 t = vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+  const vec3 bt = vec3(b, s + n.y * n.y * a, -n.y);
+  return (r * cos(phi)) * t + (r * sin(phi)) * bt + z * n;
+}
+
+void main() {
+  netInitShared();  // every invocation, before the bounds check below (it contains a barrier)
+  const ivec2 p = ivec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y + pc.rowOffset);
+  const ivec2 size = imageSize(shImg[0]);
+  if (p.x >= size.x || p.y >= size.y) return;
+
+  float c[28];
+  [[unroll]] for (uint k = 0u; k < 28u; ++k) c[k] = 0.0;
+  const vec4 pos = texelFetch(posTex, p, 0);
+  if (pos.w > 0.5) {
+    vec3 n = texelFetch(nrmTex, p, 0).xyz;
+    n = dot(n, n) > 1e-12 ? normalize(n) : vec3(0.0, 0.0, 1.0);  // opposite vertex normals can cancel
+    vec4 feat[4];
+    networkFeatures(pos.xyz, feat);  // the position half once, the colour half per direction
+
+    // Normal equations of the least-squares fit, (Y^T Y) x = Y^T f, one right side per channel.
+    // The SH are functions of the outgoing direction w (surface -> viewer); the network takes the
+    // camera's viewing direction, which is -w.
+    vec3 rhs[9];
+    [[unroll]] for (uint k = 0u; k < 9u; ++k) rhs[k] = vec3(0.0);
+    for (uint i = 0u; i < pc.dirs; ++i) {
+      const vec3 w = hemisphereDir(n, i, pc.dirs);
+      const vec3 f = networkColor(feat, -w);
+      float y[9];
+      shBasis(w, y);
+      [[unroll]] for (uint k = 0u; k < 9u; ++k) rhs[k] += y[k] * f;
+    }
+    // Y^T Y in a second loop, so its 45 sums are not alive during the network evaluation.
+    float A[9][9];  // only the lower triangle (l <= k) is used
+    [[unroll]] for (uint k = 0u; k < 9u; ++k)
+      [[unroll]] for (uint l = 0u; l <= k; ++l) A[k][l] = 0.0;
+    for (uint i = 0u; i < pc.dirs; ++i) {
+      float y[9];
+      shBasis(hemisphereDir(n, i, pc.dirs), y);
+      [[unroll]] for (uint k = 0u; k < 9u; ++k)
+        [[unroll]] for (uint l = 0u; l <= k; ++l) A[k][l] += y[k] * y[l];
+    }
+    // Degree < 2 fits fewer functions: their rows become identity rows with a zero right side, so
+    // the fixed 9x9 solve below gives them 0 and fits the rest alone.
+    const uint used = (pc.degree + 1u) * (pc.degree + 1u);
+    [[unroll]] for (uint k = 0u; k < 9u; ++k) {
+      if (k >= used) {
+        [[unroll]] for (uint l = 0u; l <= k; ++l) A[k][l] = k == l ? 1.0 : 0.0;
+        rhs[k] = vec3(0.0);
+      }
+    }
+    // Cholesky, A = L L^T, in place (L overwrites the lower triangle). A is symmetric positive
+    // definite for dirs >= 9 well-spread directions (condition number ~256 at 64, check_bake.py).
+    [[unroll]] for (uint j = 0u; j < 9u; ++j) {
+      float d = A[j][j];
+      [[unroll]] for (uint k = 0u; k < j; ++k) d -= A[j][k] * A[j][k];
+      A[j][j] = sqrt(d);
+      [[unroll]] for (uint i = j + 1u; i < 9u; ++i) {
+        float s = A[i][j];
+        [[unroll]] for (uint k = 0u; k < j; ++k) s -= A[i][k] * A[j][k];
+        A[i][j] = s / A[j][j];
+      }
+    }
+    // L z = rhs, then L^T x = z (both in rhs).
+    [[unroll]] for (uint i = 0u; i < 9u; ++i) {
+      vec3 s = rhs[i];
+      [[unroll]] for (uint k = 0u; k < i; ++k) s -= A[i][k] * rhs[k];
+      rhs[i] = s / A[i][i];
+    }
+    [[unroll]] for (uint ii = 0u; ii < 9u; ++ii) {
+      const uint i = 8u - ii;
+      vec3 s = rhs[i];
+      [[unroll]] for (uint k = i + 1u; k < 9u; ++k) s -= A[k][i] * rhs[k];
+      rhs[i] = s / A[i][i];
+    }
+    [[unroll]] for (uint k = 0u; k < 9u; ++k) {
+      c[3u * k] = rhs[k].r;
+      c[3u * k + 1u] = rhs[k].g;
+      c[3u * k + 2u] = rhs[k].b;
+    }
+    c[27] = 1.0;  // coverage: baked here
+  }
+  [[unroll]] for (uint t = 0u; t < SH_TEXTURES; ++t)
+    imageStore(shImg[t], p, vec4(c[4u * t], c[4u * t + 1u], c[4u * t + 2u], c[4u * t + 3u]));
+}
