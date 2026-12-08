@@ -4,7 +4,7 @@ This is the whole project as steps, in the order to do them. Each step points to
 issues. Issue #7 holds the same list. Tick a box when its check passes, not when the code is
 written.
 
-Pass names (P1 to P6) are explained in `CLAUDE.md`, under "Pipeline".
+Pass names (P1 to P6) are explained in `README.md`, under "How it works".
 
 ## How to do every task
 
@@ -33,7 +33,7 @@ with dummy textures.
 
 - [x] Merge PR #48 (GPU table + RTX 3070 skeleton check).
 - [ ] Build and run `app --smoke` on every teammate's GPU. Post the GPU, driver and timings in
-      #12 and fill the "Our GPUs" table in `CLAUDE.md` (#13). Done: RTX 3070 (Pattharakorn).
+      #12 and fill the "Our GPUs" table in `README.md` (#13). Done: RTX 3070 (Pattharakorn).
       Left: AMD 860M (Kantinun), Thanakrit's GPU.
 - [ ] Build and run on Linux (#11).
 - [ ] Give every issue from #16 to #47 an owner on GitHub.

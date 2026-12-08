@@ -21,7 +21,21 @@ We compare two ways to draw the same frame:
 | Speed vs INGP-RFL's ray-marched render | at least 10x faster |
 | Path A quality vs INGP-RFL | within 2 dB PSNR |
 
-The passes are named P1 to P6. `CLAUDE.md` describes each one.
+The passes are named P1 to P6. The names are used everywhere: code, timestamps, report.
+
+Baker (runs once per scene):
+- P1 UV-space raster (graphics): the mesh drawn with its UVs as positions, giving the position
+  and normal of every texel.
+- P2 field eval + SH projection (compute): for each texel, run many view directions through the
+  network and fit SH coefficients (27 numbers at degree 2, stored in 7 RGBA16F images).
+- P3 seam dilation (compute): fill the empty texels around each UV chart, then save to disk.
+
+Renderer (every frame):
+- P4 G-buffer (graphics): depth D32F, UV RG16_UNORM, world position RGBA32F, normal RGBA16F.
+  UV is UNORM, not RG16F: a half float's step near 1.0 is 2^-11, about 2 texels of a 4096
+  atlas, so path A would sample the wrong texel. UNORM16 has an even 1/65535 step.
+- P5 shading (compute): path A evaluates the SH in the view direction; path B runs the network.
+- P6 tonemap + ImGui (graphics), to the swapchain.
 
 ## Status
 
@@ -142,7 +156,7 @@ Other modes (run from the repository root; they read `data/lego/mesh.ply` and
   "notes": "..."
 }
 ```
-`gpu.driver_info` is the number in the "Our GPUs" table of CLAUDE.md. Times are GPU timestamps
+`gpu.driver_info` is the number in the "Our GPUs" table below. Times are GPU timestamps
 (`vkCmdWriteTimestamp2`); `p95_ms` is nearest-rank. P6 includes the ImGui overlay. `render_extent`
 is what P4 and P5 process, `output_extent` what P6 produces (`render_extent` / `ssaa`). The top-level
 `passes` / `gpu_total` / `frame_wall_ms` are for the fixed pose; `all_poses` has the same three
@@ -170,9 +184,17 @@ encode); the NumPy check above covers that formula.
 mesh, and later the baked textures. We use only NeRF Synthetic scenes. Do not commit INGP-RFL
 source code or trained snapshots.
 
+## Our GPUs
+
+Report every timing with the GPU and driver from this table.
+
+| Who | GPU | Driver | OS | Vulkan SDK |
+|---|---|---|---|---|
+| Pattharakorn | NVIDIA GeForce RTX 3070 Laptop GPU (8 GB) | 616.56 | Windows 11 | 1.4.357.0 |
+| Kantinun | AMD Radeon 860M (iGPU) | 25.20.24.03 | Windows 11 | 1.4.357.0 |
+| Thanakrit | TODO (#12) | | | |
+
 ## For the team
 
-- [CLAUDE.md](CLAUDE.md): project context and the course's hard rules.
-- [AGENTS.md](AGENTS.md): rules for AI agents (plan first, no commits, no new dependencies).
 - [docs/PLAN.md](docs/PLAN.md): the step-by-step plan.
 - [docs/AI_USE_LOG.md](docs/AI_USE_LOG.md): every AI-assisted task gets an entry here.

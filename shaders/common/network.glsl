@@ -1,5 +1,5 @@
 // The trained INGP-RFL network (hash grid + density MLP + direction SH + colour MLP) as GLSL.
-// One implementation, used by the baker's P2 and by path B's P5 (CLAUDE.md). The layout it reads
+// One implementation, used by the baker's P2 and by path B's P5 (README.md). The layout it reads
 // is documented in docs/network_format.md and checked against tools/reference.py (NumPy) by
 // `app --test-network` + tools/check_network.py.
 //
