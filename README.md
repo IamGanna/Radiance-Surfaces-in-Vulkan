@@ -35,7 +35,7 @@ Done (lego):
 - Evaluation: `python eval/run_all.py --out results/<gpu>` bakes, captures, benchmarks and runs the
   ablations. Results per GPU in [results/](results/README.md).
 
-Open: results of the RTX 4070 SUPER, the 860M again with SSAA; report and slides.
+Open: the Radeon 860M rerun with SSAA; report and slides.
 See [docs/PLAN.md](docs/PLAN.md) for the full plan.
 
 ## Requirements
