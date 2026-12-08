@@ -9,8 +9,21 @@
   "P2 field + SH fit": 16026.98,
   "P3 dilation": 61.29
  },
+ "ssaa": {
+  "A": 2,
+  "A_noaa": 1,
+  "B": 1
+ },
  "quality": {
   "A": {
+   "psnr_photo": 29.477865414715662,
+   "ssim_photo": 0.9435012664386855,
+   "psnr_ingp": 30.506597449107147,
+   "ssim_ingp": 0.9652746875396748,
+   "ingp_psnr_photo": 31.572763230802337,
+   "ingp_ssim_photo": 0.960683715950373
+  },
+  "A_noaa": {
    "psnr_photo": 28.11221247831458,
    "ssim_photo": 0.9339394690227387,
    "psnr_ingp": 28.64134289997175,
@@ -32,25 +45,52 @@
    "gpu": "AMD Radeon(TM)  860M Graphics",
    "driver": "25.20.24.03 (LLPC)",
    "build": "Release",
+   "ssaa": 2,
+   "render_extent": [
+    3840,
+    2160
+   ],
    "passes_ms": {
-    "P4 gbuffer": 5.368938800000002,
-    "P5 shading": 1.6949473199999987,
-    "P6 tonemap+ui": 0.3421219399999997
+    "P4 gbuffer": 15.071831440000004,
+    "P5 shading": 4.079231480000004,
+    "P6 tonemap+ui": 0.7268744799999988
    },
-   "total_ms": 7.406008059999988,
-   "total_all_poses_ms": 8.868508399999993
+   "total_ms": 19.877937399999983,
+   "total_all_poses_ms": 22.027196759999995
+  },
+  "A_noaa": {
+   "gpu": "AMD Radeon(TM)  860M Graphics",
+   "driver": "25.20.24.03 (LLPC)",
+   "build": "Release",
+   "ssaa": 1,
+   "render_extent": [
+    1920,
+    1080
+   ],
+   "passes_ms": {
+    "P4 gbuffer": 5.380425799999992,
+    "P5 shading": 1.9028004799999985,
+    "P6 tonemap+ui": 0.3313242399999998
+   },
+   "total_ms": 7.6145505199999945,
+   "total_all_poses_ms": 9.170354189999998
   },
   "B": {
    "gpu": "AMD Radeon(TM)  860M Graphics",
    "driver": "25.20.24.03 (LLPC)",
    "build": "Release",
+   "ssaa": 1,
+   "render_extent": [
+    1920,
+    1080
+   ],
    "passes_ms": {
-    "P4 gbuffer": 5.4181384799999925,
-    "P5 shading": 19.939436680000007,
-    "P6 tonemap+ui": 0.3878863199999998
+    "P4 gbuffer": 5.393093319999997,
+    "P5 shading": 19.619260199999967,
+    "P6 tonemap+ui": 0.3934102900000001
    },
-   "total_ms": 25.74546148,
-   "total_all_poses_ms": 32.34093132000001
+   "total_ms": 25.40576380999998,
+   "total_all_poses_ms": 31.461164320000016
   }
  },
  "ablations": {
@@ -62,8 +102,8 @@
      "P2 field + SH fit": 16070.96,
      "P3 dilation": 59.02
     },
-    "psnr_photo": 27.17461534093198,
-    "ssim_photo": 0.9148107123414042
+    "psnr_photo": 28.18240117668035,
+    "ssim_photo": 0.9239636420641512
    },
    {
     "value": 1,
@@ -72,8 +112,8 @@
      "P2 field + SH fit": 16055.06,
      "P3 dilation": 68.0
     },
-    "psnr_photo": 27.902006230791503,
-    "ssim_photo": 0.9293010490583723
+    "psnr_photo": 29.180951781870178,
+    "ssim_photo": 0.9388717218101144
    },
    {
     "value": 2,
@@ -82,8 +122,8 @@
      "P2 field + SH fit": 16026.98,
      "P3 dilation": 61.29
     },
-    "psnr_photo": 28.11221247831458,
-    "ssim_photo": 0.9339394690227387
+    "psnr_photo": 29.477865414715662,
+    "ssim_photo": 0.9435012664386855
    }
   ],
   "directions": [
@@ -94,8 +134,8 @@
      "P2 field + SH fit": 4105.29,
      "P3 dilation": 80.67
     },
-    "psnr_photo": 28.05332973156451,
-    "ssim_photo": 0.9319091052018655
+    "psnr_photo": 29.424107967320722,
+    "ssim_photo": 0.9418750300231968
    },
    {
     "value": 32,
@@ -104,8 +144,8 @@
      "P2 field + SH fit": 8083.33,
      "P3 dilation": 61.98
     },
-    "psnr_photo": 28.099320499221378,
-    "ssim_photo": 0.9334725886583324
+    "psnr_photo": 29.46761506392585,
+    "ssim_photo": 0.9431533527082901
    },
    {
     "value": 64,
@@ -114,8 +154,8 @@
      "P2 field + SH fit": 16026.98,
      "P3 dilation": 61.29
     },
-    "psnr_photo": 28.11221247831458,
-    "ssim_photo": 0.9339394690227387
+    "psnr_photo": 29.477865414715662,
+    "ssim_photo": 0.9435012664386855
    },
    {
     "value": 128,
@@ -124,8 +164,8 @@
      "P2 field + SH fit": 32143.49,
      "P3 dilation": 62.57
     },
-    "psnr_photo": 28.112460906068318,
-    "ssim_photo": 0.933996765120003
+    "psnr_photo": 29.478136415167054,
+    "ssim_photo": 0.9435448157401438
    }
   ],
   "atlas": [
@@ -136,8 +176,8 @@
      "P2 field + SH fit": 3750.98,
      "P3 dilation": 10.38
     },
-    "psnr_photo": 24.421392909052447,
-    "ssim_photo": 0.862303202247713
+    "psnr_photo": 26.47676231450839,
+    "ssim_photo": 0.8866230099845978
    },
    {
     "value": 4096,
@@ -146,8 +186,8 @@
      "P2 field + SH fit": 16026.98,
      "P3 dilation": 61.29
     },
-    "psnr_photo": 28.11221247831458,
-    "ssim_photo": 0.9339394690227387
+    "psnr_photo": 29.477865414715662,
+    "ssim_photo": 0.9435012664386855
    }
   ]
  },
@@ -155,13 +195,13 @@
   {
    "name": "path A frame time (P4-P6)",
    "goal": "<= 8 ms",
-   "measured": "7.41 ms",
-   "met": true
+   "measured": "19.88 ms",
+   "met": false
   },
   {
    "name": "path B frame time (P4-P6)",
    "goal": "<= 16.6 ms",
-   "measured": "25.75 ms",
+   "measured": "25.41 ms",
    "met": false
   },
   {
@@ -173,8 +213,8 @@
   {
    "name": "path A PSNR vs photos",
    "goal": ">= 29.18 dB",
-   "measured": "28.11 dB",
-   "met": false
+   "measured": "29.48 dB",
+   "met": true
   }
  ]
 }

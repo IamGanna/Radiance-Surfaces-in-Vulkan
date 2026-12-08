@@ -13,6 +13,10 @@ ingp_*.json
 results/captures/
 results/*/captures/
 
+# personal AI agent rules (kept locally, not shared)
+AGENTS.md
+CLAUDE.md
+
 # editors / OS
 .vs/
 .vscode/
