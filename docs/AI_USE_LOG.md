@@ -359,3 +359,24 @@
   (Thanakrit, not run yet).
 - NOT checked: SSAA on the AMD 860M (path A took 7.41 ms there without it; 2x2 renders 4x the pixels,
   so it may not fit 8 ms: `--ssaa-a 1` keeps the old setting), Linux.
+
+## 2026-12-08 — RTX 4070 SUPER benchmark (Thanakrit)
+- OpenCode ran the full Lego evaluation on `a17c69c` (driver 610.88, Windows 11
+  Home build 26200, Vulkan SDK 1.4.363.0, Release). Regenerated the atlas from
+  the full 2,724,070-triangle mesh so Path A used the same geometry as Path B
+  and the other GPU runs.
+- All seven distinct bakes passed the 100-texel NumPy check, and
+  `check_results.py` passed for all three main 200-view captures and 1080p
+  benchmarks. The 10,000-sample network and tonemap checks passed against
+  NumPy. Debug network, tonemap and both paths reported zero validation
+  messages.
+- Path A with 2x2 SSAA: 2.344 ms at pose 0, 2.332 ms over all poses, 29.48 dB.
+  Path A without AA: 1.220 ms / 1.254 ms, 28.11 dB. Path B:
+  2.710 ms / 3.145 ms, 28.84 dB. The 29.18 dB project target uses INGP-RFL's
+  native surface score; with both PNG sets scored by `eval/metrics.py`, the
+  gap is 2.10 dB.
+- Built and ran the native INGP-RFL Python module (`d5054d5`, CUDA 13.0,
+  Python 3.11). Its volume median at pose 0 was 49.4466 ms, including
+  readback, for 21.1x vs Path A's mean GPU time. Added the measured baseline
+  to the Vulkan report after timing each renderer separately. Native archive
+  verification passed for both modes on poses 0–2 (65.8 dB or higher).

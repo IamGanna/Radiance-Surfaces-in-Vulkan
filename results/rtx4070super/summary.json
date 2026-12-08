@@ -1,0 +1,220 @@
+{
+ "main_setting": {
+  "atlas": 4096,
+  "degree": 2,
+  "dirs": 64
+ },
+ "bake_ms": {
+  "P1 uv raster": 13.83,
+  "P2 field + SH fit": 1284.82,
+  "P3 dilation": 7.11
+ },
+ "ssaa": {
+  "A": 2,
+  "A_noaa": 1,
+  "B": 1
+ },
+ "quality": {
+  "A": {
+   "psnr_photo": 29.477506505204875,
+   "ssim_photo": 0.9434991376067002,
+   "psnr_ingp": 30.50608425100531,
+   "ssim_ingp": 0.9652617293416079,
+   "ingp_psnr_photo": 31.572763230802337,
+   "ingp_ssim_photo": 0.960683715950373
+  },
+  "A_noaa": {
+   "psnr_photo": 28.11163357495344,
+   "ssim_photo": 0.933935014243149,
+   "psnr_ingp": 28.64073398970519,
+   "ssim_ingp": 0.9551368185809938,
+   "ingp_psnr_photo": 31.572763230802337,
+   "ingp_ssim_photo": 0.960683715950373
+  },
+  "B": {
+   "psnr_photo": 28.83532798965734,
+   "ssim_photo": 0.9465417740863726,
+   "psnr_ingp": 29.447304419345784,
+   "ssim_ingp": 0.9713467739483466,
+   "ingp_psnr_photo": 31.572763230802337,
+   "ingp_ssim_photo": 0.960683715950373
+  }
+ },
+ "bench": {
+  "A": {
+   "gpu": "NVIDIA GeForce RTX 4070 SUPER",
+   "driver": "610.88",
+   "build": "Release",
+   "ssaa": 2,
+   "render_extent": [
+    3840,
+    2160
+   ],
+   "passes_ms": {
+    "P4 gbuffer": 1.9620786559999974,
+    "P5 shading": 0.35231564799999715,
+    "P6 tonemap+ui": 0.02923817600000015
+   },
+   "total_ms": 2.343632479999997,
+   "total_all_poses_ms": 2.3323494079999993
+  },
+  "A_noaa": {
+   "gpu": "NVIDIA GeForce RTX 4070 SUPER",
+   "driver": "610.88",
+   "build": "Release",
+   "ssaa": 1,
+   "render_extent": [
+    1920,
+    1080
+   ],
+   "passes_ms": {
+    "P4 gbuffer": 1.0080008320000007,
+    "P5 shading": 0.194651904,
+    "P6 tonemap+ui": 0.01761596800000004
+   },
+   "total_ms": 1.2202687039999998,
+   "total_all_poses_ms": 1.2535807359999986
+  },
+  "B": {
+   "gpu": "NVIDIA GeForce RTX 4070 SUPER",
+   "driver": "610.88",
+   "build": "Release",
+   "ssaa": 1,
+   "render_extent": [
+    1920,
+    1080
+   ],
+   "passes_ms": {
+    "P4 gbuffer": 1.0421667199999993,
+    "P5 shading": 1.6529229119999995,
+    "P6 tonemap+ui": 0.01475395199999998
+   },
+   "total_ms": 2.7098435839999984,
+   "total_all_poses_ms": 3.1447657600000003
+  }
+ },
+ "ablations": {
+  "sh_degree": [
+   {
+    "value": 0,
+    "bake_ms": {
+     "P1 uv raster": 1.02,
+     "P2 field + SH fit": 1356.97,
+     "P3 dilation": 7.61
+    },
+    "psnr_photo": 28.182846156818076,
+    "ssim_photo": 0.9239740782397498
+   },
+   {
+    "value": 1,
+    "bake_ms": {
+     "P1 uv raster": 0.85,
+     "P2 field + SH fit": 1356.88,
+     "P3 dilation": 7.17
+    },
+    "psnr_photo": 29.180558119197595,
+    "ssim_photo": 0.9388742574080123
+   },
+   {
+    "value": 2,
+    "bake_ms": {
+     "P1 uv raster": 13.83,
+     "P2 field + SH fit": 1284.82,
+     "P3 dilation": 7.11
+    },
+    "psnr_photo": 29.477506505204875,
+    "ssim_photo": 0.9434991376067002
+   }
+  ],
+  "directions": [
+   {
+    "value": 16,
+    "bake_ms": {
+     "P1 uv raster": 1.18,
+     "P2 field + SH fit": 329.48,
+     "P3 dilation": 7.56
+    },
+    "psnr_photo": 29.423715911293897,
+    "ssim_photo": 0.9418722273219499
+   },
+   {
+    "value": 32,
+    "bake_ms": {
+     "P1 uv raster": 1.15,
+     "P2 field + SH fit": 634.43,
+     "P3 dilation": 7.24
+    },
+    "psnr_photo": 29.46726614497915,
+    "ssim_photo": 0.943151267332562
+   },
+   {
+    "value": 64,
+    "bake_ms": {
+     "P1 uv raster": 13.83,
+     "P2 field + SH fit": 1284.82,
+     "P3 dilation": 7.11
+    },
+    "psnr_photo": 29.477506505204875,
+    "ssim_photo": 0.9434991376067002
+   },
+   {
+    "value": 128,
+    "bake_ms": {
+     "P1 uv raster": 1.15,
+     "P2 field + SH fit": 3089.51,
+     "P3 dilation": 7.24
+    },
+    "psnr_photo": 29.477777122668435,
+    "ssim_photo": 0.9435429204873188
+   }
+  ],
+  "atlas": [
+   {
+    "value": 2048,
+    "bake_ms": {
+     "P1 uv raster": 0.79,
+     "P2 field + SH fit": 343.61,
+     "P3 dilation": 1.25
+    },
+    "psnr_photo": 26.47656067990884,
+    "ssim_photo": 0.886616513367033
+   },
+   {
+    "value": 4096,
+    "bake_ms": {
+     "P1 uv raster": 13.83,
+     "P2 field + SH fit": 1284.82,
+     "P3 dilation": 7.11
+    },
+    "psnr_photo": 29.477506505204875,
+    "ssim_photo": 0.9434991376067002
+   }
+  ]
+ },
+ "targets": [
+  {
+   "name": "path A frame time (P4-P6)",
+   "goal": "<= 8 ms",
+   "measured": "2.34 ms",
+   "met": true
+  },
+  {
+   "name": "path B frame time (P4-P6)",
+   "goal": "<= 16.6 ms",
+   "measured": "2.71 ms",
+   "met": true
+  },
+  {
+   "name": "speed-up of path A vs INGP-RFL",
+   "goal": ">= 10x",
+   "measured": "21.1x",
+   "met": true
+  },
+  {
+   "name": "path A PSNR vs photos",
+   "goal": ">= 29.18 dB",
+   "measured": "29.48 dB",
+   "met": true
+  }
+ ]
+}

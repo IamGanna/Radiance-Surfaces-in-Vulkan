@@ -8,7 +8,7 @@ The 200-image captures are not committed (`results/*/captures/` is ignored).
 |---|---|---|---|
 | [rtx3070/](rtx3070/) | NVIDIA GeForce RTX 3070 Laptop GPU | Pattharakorn | 2x2 SSAA (and the no-AA row) |
 | [radeon860m/](radeon860m/) | AMD Radeon 860M (integrated) | Kantinun | none (run before SSAA existed) |
-| [rtx4070super/](rtx4070super/) | NVIDIA GeForce RTX 4070 SUPER | Thanakrit | not run yet |
+| [rtx4070super/](rtx4070super/) | NVIDIA GeForce RTX 4070 SUPER | Thanakrit | 2x2 SSAA (and the no-AA row) |
 
 To add or refresh a GPU (from the repository root, after `cmake --build build --config Release`):
 
