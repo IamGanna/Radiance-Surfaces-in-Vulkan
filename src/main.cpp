@@ -3,6 +3,7 @@
 #include "baker/baker.h"
 #include "baker/uv_atlas.h"
 #include "core/context.h"
+#include "core/fps_stats.h"
 #include "core/mesh.h"
 #include "core/results.h"
 #include "network/network_test.h"
@@ -86,6 +87,11 @@ struct App {
   Buffer readback;     // G-buffer position, RGBA32F (silhouette check only)
   Buffer readbackOut;  // P6 result, RGBA8
   bool captureNext = false;
+
+  FpsStats fps;            // CPU frame times for the FPS readout and graph
+  std::vector<float> fpsPlot;  // the graph's values, rebuilt every frame
+  bool fpsPaused = false;  // freeze the numbers and the graph to read them
+  int fpsSettings = -1;    // path, render size, AA and vsync the samples were taken with
 
   bool resized = false;
   bool followWindow = true;  // render extent = swapchain extent
@@ -323,6 +329,7 @@ struct App {
                 ctx.swapchain.extent.height);
     for (const auto& [name, ms] : timer.results()) ImGui::Text("%-14s %7.3f ms", name.c_str(), ms);
     if (ImGui::Checkbox("vsync", &ctx.vsync)) resized = true;  // forces swapchain rebuild
+    drawFrameRate();
     ImGui::Text("validation messages: %u", ctx.validationMessages);
 
     ImGui::SeparatorText("shading");
@@ -370,6 +377,84 @@ struct App {
     ImGui::TextDisabled("WASD/QE move, Shift fast, right mouse look");
     ImGui::End();
     ImGui::Render();
+  }
+
+  // FPS avg / min / max / 1% low over the last 5 s and since the last reset, and a graph of
+  // the last 5 s of frame times with the targets (8 ms path A, 16.6 ms path B) drawn across.
+  // Everything restarts when the path, render size, anti-aliasing or vsync changes, so two
+  // settings never mix.
+  void drawFrameRate() {
+    const int settings = path | renderSizeMode << 4 | static_cast<int>(ssaa) << 8 |
+                         (ctx.vsync ? 1 << 12 : 0);
+    if (settings != fpsSettings) {
+      fps.reset();
+      fpsSettings = settings;
+    }
+    if (fpsPaused)
+      fps.stopClock();
+    else
+      fps.add(glfwGetTime());
+    const FpsStats::Summary& recent = fps.recent();
+    const FpsStats::Summary& total = fps.sinceReset();
+
+    ImGui::SeparatorText("frame rate (CPU, whole frame)");
+    if (ImGui::BeginTable("fps", 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerV)) {
+      for (const char* h : {"FPS", "avg", "min", "max", "1% low"})
+        ImGui::TableSetupColumn(h);
+      ImGui::TableHeadersRow();
+      auto row = [](const char* label, const FpsStats::Summary& s) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(label);
+        for (double v : {s.avgFps, s.minFps, s.maxFps, s.low1Fps}) {
+          ImGui::TableNextColumn();
+          ImGui::Text("%6.1f", v);
+        }
+      };
+      row("last 5 s", recent);
+      row("since reset", total);
+      ImGui::EndTable();
+    }
+    ImGui::TextDisabled("avg ms: %.2f (5 s) / %.2f (reset)", recent.avgMs, total.avgMs);
+    const double warmup = fps.warmupLeft();
+    if (warmup > 0.0) {
+      ImGui::TextDisabled("since reset: starts in %.1f s (skips the first %.1f s)", warmup,
+                          FpsStats::WARMUP_S);
+    } else {
+      const int secs = static_cast<int>(total.seconds);
+      ImGui::TextDisabled("since reset: %zu frames, %d:%02d", total.frames, secs / 60, secs % 60);
+    }
+
+    // Scale to the slowest frame shown, rounded up to 5 ms, and at least 20 ms so both target
+    // lines stay in view when the frame rate is high.
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 300.f), 90.f);
+    fps.plot(fpsPlot, static_cast<size_t>(size.x));
+    const float slowest = fpsPlot.empty() ? 0.f : *std::max_element(fpsPlot.begin(), fpsPlot.end());
+    const float top = std::max(20.f, std::ceil(slowest * 1.1f / 5.f) * 5.f);
+    char overlay[64];
+    std::snprintf(overlay, sizeof overlay, "frame time, last %.1f s", recent.seconds);
+    ImGui::PlotLines("##frametime", fpsPlot.data(), static_cast<int>(fpsPlot.size()), 0, overlay,
+                     0.f, top, size);
+    const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    struct Line { float ms; ImU32 color; const char* label; };
+    const Line lines[] = {{8.f, IM_COL32(90, 200, 120, 220), "8 ms (A)"},
+                          {16.6f, IM_COL32(230, 170, 60, 220), "16.6 ms (B)"}};
+    for (const Line& l : lines) {
+      const float y = hi.y - (hi.y - lo.y) * l.ms / top;
+      dl->AddLine(ImVec2(lo.x, y), ImVec2(hi.x, y), l.color);
+    }
+    // Legend under the graph rather than labels on the lines, which the trace would cross.
+    ImGui::TextDisabled("0 - %.0f ms", top);
+    for (const Line& l : lines) {
+      ImGui::SameLine();
+      ImGui::PushStyleColor(ImGuiCol_Text, l.color);
+      ImGui::Text("-- %s", l.label);
+      ImGui::PopStyleColor();
+    }
+    ImGui::Checkbox("pause", &fpsPaused);
+    ImGui::SameLine();
+    if (ImGui::Button("reset")) fps.reset();
   }
 
   void record(VkCommandBuffer cmd, uint32_t imageIndex) {
